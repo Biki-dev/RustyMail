@@ -38,6 +38,7 @@ pub enum SyncStatusKind {
     Idle,
     Syncing,
     Paused,
+    RateLimited,
     Completed,
     Error,
 }
@@ -48,6 +49,7 @@ impl SyncStatusKind {
             SyncStatusKind::Idle => "idle",
             SyncStatusKind::Syncing => "syncing",
             SyncStatusKind::Paused => "paused",
+            SyncStatusKind::RateLimited => "rate_limited",
             SyncStatusKind::Completed => "completed",
             SyncStatusKind::Error => "error",
         }
@@ -58,6 +60,7 @@ impl SyncStatusKind {
             "idle" => Ok(SyncStatusKind::Idle),
             "syncing" => Ok(SyncStatusKind::Syncing),
             "paused" => Ok(SyncStatusKind::Paused),
+            "rate_limited" => Ok(SyncStatusKind::RateLimited),
             "completed" => Ok(SyncStatusKind::Completed),
             "error" => Ok(SyncStatusKind::Error),
             other => Err(DomainError::InvalidSyncStatus(other.to_string())),
@@ -100,4 +103,8 @@ pub struct SyncOverview {
     pub is_paused: bool,
     pub is_offline: bool,
     pub is_running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_message: Option<String>,
 }

@@ -95,6 +95,7 @@ mod tests {
             SyncStatusKind::Idle,
             SyncStatusKind::Syncing,
             SyncStatusKind::Paused,
+            SyncStatusKind::RateLimited,
             SyncStatusKind::Completed,
             SyncStatusKind::Error,
         ] {

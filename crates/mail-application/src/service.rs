@@ -1,5 +1,6 @@
 use crate::error::{AppError, AppResult};
 use crate::ports::{AccountRepository, MailProvider, MessageRepository, SyncStateRepository};
+use crate::quota::RequestPriority;
 use chrono::Utc;
 use mail_domain::{
     Account, AccountId, BodyState, MailboxFolder, Message, MessageId, MessagePage, PageCursor,
@@ -147,6 +148,11 @@ impl MailService {
             || message.summary.body_state == BodyState::Available
             || !fetch_if_missing
         {
+            if let Ok(account) = self.accounts.get_by_id(account_id).await.map(|o| o) {
+                if let Some(acc) = account {
+                    self.provider.record_cache_hit(&acc.email).await;
+                }
+            }
             return Ok(message);
         }
 
@@ -155,10 +161,14 @@ impl MailService {
             return Ok(message);
         }
 
-        debug!(message_id = %message_id, "Lazily hydrating message body");
+        debug!(message_id = %message_id, "Lazily hydrating message body (interactive priority)");
         match self
             .provider
-            .get_message_full(&account.email, &message.summary.provider_message_id)
+            .get_message_full(
+                &account.email,
+                &message.summary.provider_message_id,
+                RequestPriority::Interactive,
+            )
             .await
         {
             Ok(fetched) => {
@@ -187,7 +197,10 @@ impl MailService {
                 })
             }
             Err(err) if err.is_offline_or_transient() => {
-                warn!(message_id = %message_id, error = %err, "Offline or transient error fetching body");
+                warn!(message_id = %message_id, error = %err, "Offline, rate-limited, or transient error fetching body");
+                if err.is_rate_limited() {
+                    return Err(err);
+                }
                 Ok(message)
             }
             Err(err) => {
@@ -269,6 +282,8 @@ impl MailService {
             is_paused,
             is_offline,
             is_running,
+            retry_after_ms: None,
+            status_message: None,
         })
     }
 }

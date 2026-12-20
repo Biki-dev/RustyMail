@@ -17,8 +17,14 @@ pub enum AppError {
     #[error("authentication cancelled")]
     AuthCancelled,
 
-    #[error("rate limited by provider (retry after {retry_after_secs:?}s)")]
-    RateLimited { retry_after_secs: Option<u64> },
+    #[error("permission denied: {0}")]
+    PermissionDenied(String),
+
+    #[error("rate limited by provider (reason: {reason:?}, retry after {retry_after_secs:?}s)")]
+    RateLimited {
+        retry_after_secs: Option<u64>,
+        reason: Option<String>,
+    },
 
     #[error("temporary provider error: {0}")]
     TransientProvider(String),
@@ -45,6 +51,10 @@ pub enum AppError {
 pub type AppResult<T> = Result<T, AppError>;
 
 impl AppError {
+    pub fn is_rate_limited(&self) -> bool {
+        matches!(self, AppError::RateLimited { .. })
+    }
+
     pub fn is_offline_or_transient(&self) -> bool {
         matches!(
             self,
@@ -53,6 +63,9 @@ impl AppError {
     }
 
     pub fn is_auth_error(&self) -> bool {
-        matches!(self, AppError::AuthRequired(_) | AppError::AuthFailed(_))
+        matches!(
+            self,
+            AppError::AuthRequired(_) | AppError::AuthFailed(_) | AppError::PermissionDenied(_)
+        )
     }
 }
