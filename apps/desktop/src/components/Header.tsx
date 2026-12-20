@@ -23,15 +23,22 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const isSyncing = Boolean(syncOverview?.is_running);
   const isOffline = Boolean(syncOverview?.is_offline);
+  const isRateLimited =
+    syncOverview?.inbox.status === 'rate_limited' ||
+    syncOverview?.archive.status === 'rate_limited';
   const hasError =
     syncOverview?.inbox.status === 'error' || syncOverview?.archive.status === 'error';
+  const inboxSynced = syncOverview?.inbox.status === 'completed';
   const archiveComplete = syncOverview?.archive.status === 'completed';
 
   let pillClass = 'status-pill';
-  let pillText = archiveComplete ? 'Synced' : 'Indexing…';
+  let pillText = archiveComplete ? 'Synced' : inboxSynced ? 'Inbox synced' : 'Indexing…';
   if (isOffline) {
     pillClass += ' offline';
     pillText = 'Offline';
+  } else if (isRateLimited) {
+    pillClass += ' paused';
+    pillText = 'Retrying shortly';
   } else if (hasError && !isSyncing) {
     pillClass += ' error';
     pillText = 'Sync issue';

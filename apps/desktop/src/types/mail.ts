@@ -89,7 +89,13 @@ export interface SearchResult {
 }
 
 export type SyncScope = 'inbox' | 'archive';
-export type SyncStatusKind = 'idle' | 'syncing' | 'paused' | 'completed' | 'error';
+export type SyncStatusKind =
+  | 'idle'
+  | 'syncing'
+  | 'paused'
+  | 'rate_limited'
+  | 'completed'
+  | 'error';
 
 export interface SyncState {
   account_id: string;
@@ -110,6 +116,8 @@ export interface SyncOverview {
   is_paused: boolean;
   is_offline: boolean;
   is_running: boolean;
+  retry_after_ms?: number | null;
+  status_message?: string | null;
 }
 
 export type SyncEvent =
