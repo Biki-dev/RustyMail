@@ -90,4 +90,13 @@ pub struct GmailApiErrorBody {
     pub code: Option<u16>,
     pub message: Option<String>,
     pub status: Option<String>,
+    #[serde(default)]
+    pub errors: Vec<GmailApiErrorItemDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GmailApiErrorItemDto {
+    pub domain: Option<String>,
+    pub reason: Option<String>,
+    pub message: Option<String>,
 }
