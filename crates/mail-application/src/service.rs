@@ -1,0 +1,274 @@
+use crate::error::{AppError, AppResult};
+use crate::ports::{AccountRepository, MailProvider, MessageRepository, SyncStateRepository};
+use chrono::Utc;
+use mail_domain::{
+    Account, AccountId, BodyState, MailboxFolder, Message, MessageId, MessagePage, PageCursor,
+    Provider, SearchResult, SyncOverview, SyncScope, SyncState, SyncStatusKind,
+};
+use std::sync::Arc;
+use tracing::{debug, info, warn};
+
+pub fn now_ms() -> i64 {
+    Utc::now().timestamp_millis()
+}
+
+pub struct MailService {
+    pub accounts: Arc<dyn AccountRepository>,
+    pub messages: Arc<dyn MessageRepository>,
+    pub sync_states: Arc<dyn SyncStateRepository>,
+    pub provider: Arc<dyn MailProvider>,
+}
+
+impl MailService {
+    pub fn new(
+        accounts: Arc<dyn AccountRepository>,
+        messages: Arc<dyn MessageRepository>,
+        sync_states: Arc<dyn SyncStateRepository>,
+        provider: Arc<dyn MailProvider>,
+    ) -> Self {
+        Self {
+            accounts,
+            messages,
+            sync_states,
+            provider,
+        }
+    }
+
+    pub fn is_provider_configured(&self) -> bool {
+        self.provider.is_configured()
+    }
+
+    pub async fn list_accounts(&self) -> AppResult<Vec<Account>> {
+        self.accounts.list().await
+    }
+
+    pub async fn get_account(&self, account_id: &AccountId) -> AppResult<Account> {
+        self.accounts
+            .get_by_id(account_id)
+            .await?
+            .ok_or_else(|| AppError::AccountNotFound(account_id.to_string()))
+    }
+
+    /// Connects a Gmail account using desktop OAuth + PKCE, persists the account record,
+    /// and initializes sync checkpoints.
+    pub async fn connect_account(&self) -> AppResult<Account> {
+        if !self.provider.is_configured() {
+            return Err(AppError::NotConfigured(
+                "Missing RUSTYMAIL_GOOGLE_CLIENT_ID. Configure it in .env or your environment."
+                    .to_string(),
+            ));
+        }
+
+        let identity = self.provider.connect_account().await?;
+        let ts = now_ms();
+
+        let account =
+            if let Some(mut existing) = self.accounts.get_by_email(&identity.email).await? {
+                existing.updated_at_ms = ts;
+                self.accounts.upsert(&existing).await?
+            } else {
+                let new_account =
+                    Account::new(AccountId::generate(), identity.email, Provider::Gmail, ts)?;
+                self.accounts.upsert(&new_account).await?
+            };
+
+        // Ensure sync state rows exist.
+        if self
+            .sync_states
+            .get(&account.id, SyncScope::Inbox)
+            .await?
+            .is_none()
+        {
+            self.sync_states
+                .save(&SyncState::initial(
+                    account.id.clone(),
+                    SyncScope::Inbox,
+                    ts,
+                ))
+                .await?;
+        }
+        if self
+            .sync_states
+            .get(&account.id, SyncScope::Archive)
+            .await?
+            .is_none()
+        {
+            self.sync_states
+                .save(&SyncState::initial(
+                    account.id.clone(),
+                    SyncScope::Archive,
+                    ts,
+                ))
+                .await?;
+        }
+
+        info!(account_id = %account.id, "Connected Gmail account");
+        Ok(account)
+    }
+
+    pub async fn disconnect_account(&self, account_id: &AccountId) -> AppResult<()> {
+        let account = self.get_account(account_id).await?;
+        if let Err(err) = self.provider.disconnect_account(&account.email).await {
+            warn!(error = %err, "Failed to delete OS keyring credential during disconnect");
+        }
+        self.accounts.delete(account_id).await?;
+        info!(account_id = %account_id, "Disconnected account and removed local cache");
+        Ok(())
+    }
+
+    pub async fn list_folder(
+        &self,
+        account_id: &AccountId,
+        folder: MailboxFolder,
+        limit: usize,
+        cursor: Option<PageCursor>,
+    ) -> AppResult<MessagePage> {
+        let clamped_limit = limit.clamp(1, 200);
+        self.messages
+            .list_folder(account_id, folder, clamped_limit, cursor.as_ref())
+            .await
+    }
+
+    /// Loads a message from SQLite immediately. If the body is missing and `fetch_if_missing`
+    /// is true, retrieves the full message from the provider and persists it locally.
+    pub async fn get_message(
+        &self,
+        account_id: &AccountId,
+        message_id: &MessageId,
+        fetch_if_missing: bool,
+    ) -> AppResult<Message> {
+        let message = self
+            .messages
+            .get_message(account_id, message_id)
+            .await?
+            .ok_or_else(|| AppError::MessageNotFound(message_id.to_string()))?;
+
+        if message.body.is_some()
+            || message.summary.body_state == BodyState::Available
+            || !fetch_if_missing
+        {
+            return Ok(message);
+        }
+
+        let account = self.get_account(account_id).await?;
+        if !self.provider.is_configured() {
+            return Ok(message);
+        }
+
+        debug!(message_id = %message_id, "Lazily hydrating message body");
+        match self
+            .provider
+            .get_message_full(&account.email, &message.summary.provider_message_id)
+            .await
+        {
+            Ok(fetched) => {
+                let ts = now_ms();
+                let updated_summary = self
+                    .messages
+                    .upsert_fetched(account_id, &fetched, ts)
+                    .await?;
+                let body = self
+                    .messages
+                    .save_body(
+                        &updated_summary.id,
+                        fetched.text_body.as_deref(),
+                        fetched.sanitized_html_body.as_deref(),
+                        ts,
+                    )
+                    .await?;
+                let final_summary = self
+                    .messages
+                    .get_message_summary(account_id, &updated_summary.id)
+                    .await?
+                    .unwrap_or(updated_summary);
+                Ok(Message {
+                    summary: final_summary,
+                    body: Some(body),
+                })
+            }
+            Err(err) if err.is_offline_or_transient() => {
+                warn!(message_id = %message_id, error = %err, "Offline or transient error fetching body");
+                Ok(message)
+            }
+            Err(err) => {
+                warn!(message_id = %message_id, error = %err, "Failed to fetch message body");
+                let _ = self.messages.mark_body_failed(message_id).await;
+                Err(err)
+            }
+        }
+    }
+
+    pub async fn search_messages(
+        &self,
+        account_id: &AccountId,
+        query: &str,
+        limit: usize,
+    ) -> AppResult<SearchResult> {
+        let trimmed = query.trim().to_string();
+        let total_indexed_messages = self.messages.count_messages(account_id).await?;
+        let total_indexed_bodies = self.messages.count_bodies(account_id).await?;
+        let archive_state = self.sync_states.get(account_id, SyncScope::Archive).await?;
+        let archive_sync_complete = archive_state
+            .as_ref()
+            .is_some_and(|s| s.status == SyncStatusKind::Completed);
+
+        if trimmed.is_empty() {
+            return Ok(SearchResult {
+                query: trimmed,
+                items: Vec::new(),
+                total_indexed_messages,
+                total_indexed_bodies,
+                archive_sync_complete,
+                has_more: false,
+            });
+        }
+
+        let clamped_limit = limit.clamp(1, 200);
+        let (items, has_more) = self
+            .messages
+            .search(account_id, &trimmed, clamped_limit)
+            .await?;
+
+        Ok(SearchResult {
+            query: trimmed,
+            items,
+            total_indexed_messages,
+            total_indexed_bodies,
+            archive_sync_complete,
+            has_more,
+        })
+    }
+
+    pub async fn get_sync_overview(
+        &self,
+        account_id: &AccountId,
+        is_paused: bool,
+        is_offline: bool,
+        is_running: bool,
+    ) -> AppResult<SyncOverview> {
+        let ts = now_ms();
+        let inbox = self
+            .sync_states
+            .get(account_id, SyncScope::Inbox)
+            .await?
+            .unwrap_or_else(|| SyncState::initial(account_id.clone(), SyncScope::Inbox, ts));
+        let archive = self
+            .sync_states
+            .get(account_id, SyncScope::Archive)
+            .await?
+            .unwrap_or_else(|| SyncState::initial(account_id.clone(), SyncScope::Archive, ts));
+        let indexed_messages = self.messages.count_messages(account_id).await?;
+        let hydrated_bodies = self.messages.count_bodies(account_id).await?;
+
+        Ok(SyncOverview {
+            account_id: account_id.clone(),
+            inbox,
+            archive,
+            indexed_messages,
+            hydrated_bodies,
+            is_paused,
+            is_offline,
+            is_running,
+        })
+    }
+}
