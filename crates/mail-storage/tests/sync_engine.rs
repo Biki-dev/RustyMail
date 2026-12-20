@@ -25,7 +25,10 @@ struct MockProvider {
     messages: Mutex<HashMap<String, FetchedMessage>>,
     fail_once_ids: Mutex<Vec<String>>,
     rate_limit_once_ids: Mutex<Vec<String>>,
+    always_rate_limit_ids: Mutex<Vec<String>>,
+    list_calls: AtomicUsize,
     fetch_calls: AtomicUsize,
+    full_calls: AtomicUsize,
 }
 
 impl MockProvider {
@@ -85,7 +88,9 @@ impl MailProvider for MockProvider {
         _include_spam_trash: bool,
         page_token: Option<&str>,
         _max_results: u32,
+        _priority: mail_application::RequestPriority,
     ) -> AppResult<MessageIdPage> {
+        self.list_calls.fetch_add(1, Ordering::SeqCst);
         if label_ids.contains(&"INBOX") {
             let pages = self.inbox_pages.lock().unwrap();
             let ids = pages.first().cloned().unwrap_or_default();
@@ -110,15 +115,31 @@ impl MailProvider for MockProvider {
         &self,
         _email: &str,
         provider_message_id: &str,
+        _priority: mail_application::RequestPriority,
     ) -> AppResult<FetchedMessage> {
         self.fetch_calls.fetch_add(1, Ordering::SeqCst);
 
+        {
+            if self
+                .always_rate_limit_ids
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|id| id == provider_message_id)
+            {
+                return Err(AppError::RateLimited {
+                    retry_after_secs: Some(0),
+                    reason: Some("rateLimitExceeded".into()),
+                });
+            }
+        }
         {
             let mut rl = self.rate_limit_once_ids.lock().unwrap();
             if let Some(pos) = rl.iter().position(|id| id == provider_message_id) {
                 rl.remove(pos);
                 return Err(AppError::RateLimited {
                     retry_after_secs: Some(0),
+                    reason: Some("rateLimitExceeded".into()),
                 });
             }
         }
@@ -146,7 +167,9 @@ impl MailProvider for MockProvider {
         &self,
         _email: &str,
         provider_message_id: &str,
+        _priority: mail_application::RequestPriority,
     ) -> AppResult<FetchedMessage> {
+        self.full_calls.fetch_add(1, Ordering::SeqCst);
         let mut msg = self
             .messages
             .lock()
@@ -222,9 +245,13 @@ async fn sync_processes_pages_retries_failures_and_resumes_after_restart() {
                 inbox_batch_size: 50,
                 archive_page_size: 2,
                 body_hydration_batch: 2,
+                hydrate_after_inbox: true,
                 max_retries: 2,
                 base_backoff: Duration::from_millis(5),
+                rate_limit_base_backoff: Duration::from_millis(5),
+                rate_limit_max_backoff: Duration::from_millis(50),
                 max_archive_pages_per_cycle: Some(1),
+                archive_page_interval: Duration::from_millis(0),
             },
         );
 
@@ -363,4 +390,143 @@ async fn sync_recovers_from_invalid_page_token() {
     // Next archive call enumerates cleanly from the start.
     let _ = engine.sync_archive_page(&acc_id).await.unwrap();
     assert_eq!(service.messages.count_messages(&acc_id).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn metadata_first_inbox_loads_50_messages_and_hydrates_only_on_open() {
+    let db = SqliteDatabase::open_in_memory().unwrap();
+    let acc_id = AccountId::new("acc-50").unwrap();
+    let provider = Arc::new(MockProvider::default());
+
+    let mut inbox_ids = Vec::with_capacity(50);
+    for i in 0..50 {
+        let pid = format!("msg-{i:02}");
+        provider.seed_msg(&pid, &format!("Subject {i}"), 10_000 + i as i64, &["INBOX"]);
+        inbox_ids.push(pid);
+    }
+    *provider.inbox_pages.lock().unwrap() = vec![inbox_ids];
+
+    let (service, _sync_states) = build_service(db, provider.clone());
+    service
+        .accounts
+        .upsert(&Account::new(acc_id.clone(), "me@example.com", Provider::Gmail, 1).unwrap())
+        .await
+        .unwrap();
+
+    let engine = SyncEngine::new(
+        service.clone(),
+        SyncConfig {
+            base_backoff: Duration::from_millis(5),
+            rate_limit_base_backoff: Duration::from_millis(5),
+            archive_page_interval: Duration::from_millis(0),
+            ..Default::default()
+        },
+    );
+
+    let start_inbox = std::time::Instant::now();
+    let synced = engine.sync_inbox_only(&acc_id).await.unwrap();
+    let inbox_elapsed = start_inbox.elapsed();
+
+    assert_eq!(synced, 50);
+    assert_eq!(provider.list_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(provider.fetch_calls.load(Ordering::SeqCst), 50);
+    assert_eq!(provider.full_calls.load(Ordering::SeqCst), 0);
+
+    // Inbox is immediately displayable from SQLite without full bodies.
+    let page = service
+        .list_folder(&acc_id, MailboxFolder::Inbox, 50, None)
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 50);
+    let first_id = page.items[0].id.clone();
+
+    // Opening one uncached email triggers exactly 1 full-body fetch.
+    let open_start = std::time::Instant::now();
+    let opened = service.get_message(&acc_id, &first_id, true).await.unwrap();
+    let open_elapsed = open_start.elapsed();
+    assert!(opened.body.is_some());
+    assert_eq!(provider.full_calls.load(Ordering::SeqCst), 1);
+
+    // Reopening the cached email makes 0 Gmail API requests.
+    let reopened = service.get_message(&acc_id, &first_id, true).await.unwrap();
+    assert!(reopened.body.is_some());
+    assert_eq!(provider.full_calls.load(Ordering::SeqCst), 1);
+
+    let total_requests = provider.list_calls.load(Ordering::SeqCst)
+        + provider.fetch_calls.load(Ordering::SeqCst)
+        + provider.full_calls.load(Ordering::SeqCst);
+    let estimated_units = provider.list_calls.load(Ordering::SeqCst) * 5
+        + provider.fetch_calls.load(Ordering::SeqCst) * 20
+        + provider.full_calls.load(Ordering::SeqCst) * 60;
+
+    println!(
+        "BENCHMARK_50_INBOX: requests={total_requests} (list={}, meta={}, full={}), units={estimated_units}, inbox_ms={:.2}, open_ms={:.2}",
+        provider.list_calls.load(Ordering::SeqCst),
+        provider.fetch_calls.load(Ordering::SeqCst),
+        provider.full_calls.load(Ordering::SeqCst),
+        inbox_elapsed.as_secs_f64() * 1000.0,
+        open_elapsed.as_secs_f64() * 1000.0,
+    );
+}
+
+#[tokio::test]
+async fn checkpoint_is_preserved_when_quota_error_exhausts_retries() {
+    let db = SqliteDatabase::open_in_memory().unwrap();
+    let acc_id = AccountId::new("acc-cp").unwrap();
+    let provider = Arc::new(MockProvider::default());
+    provider.seed_msg("a1", "One", 1000, &[]);
+    provider.seed_msg("a2", "Two", 900, &[]);
+    provider.always_rate_limit_ids.lock().unwrap().push("a2".into());
+
+    {
+        let mut ap = provider.archive_pages.lock().unwrap();
+        ap.insert(
+            Some("tok-keep".into()),
+            Ok(MessageIdPage {
+                provider_message_ids: vec!["a1".into(), "a2".into()],
+                next_page_token: Some("tok-next".into()),
+            }),
+        );
+    }
+
+    let (service, sync_states) = build_service(db, provider);
+    service
+        .accounts
+        .upsert(&Account::new(acc_id.clone(), "me@example.com", Provider::Gmail, 1).unwrap())
+        .await
+        .unwrap();
+    sync_states
+        .save(&mail_domain::SyncState {
+            account_id: acc_id.clone(),
+            scope: SyncScope::Archive,
+            page_token: Some("tok-keep".into()),
+            status: SyncStatusKind::Syncing,
+            last_successful_sync_ms: None,
+            last_error: None,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+
+    let engine = SyncEngine::new(
+        service.clone(),
+        SyncConfig {
+            max_retries: 1,
+            base_backoff: Duration::from_millis(5),
+            rate_limit_base_backoff: Duration::from_millis(5),
+            rate_limit_max_backoff: Duration::from_millis(10),
+            ..Default::default()
+        },
+    );
+
+    let err = engine.sync_archive_page(&acc_id).await.unwrap_err();
+    assert!(err.is_rate_limited());
+
+    let state = sync_states
+        .get(&acc_id, SyncScope::Archive)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.status, SyncStatusKind::RateLimited);
+    assert_eq!(state.page_token.as_deref(), Some("tok-keep"));
 }

@@ -21,8 +21,16 @@ pub enum GoogleError {
     BrowserOpen(String),
     #[error("network error: {0}")]
     Network(String),
-    #[error("rate limited")]
-    RateLimited { retry_after_secs: Option<u64> },
+    #[error("rate limited (reason: {reason:?})")]
+    RateLimited {
+        retry_after_secs: Option<u64>,
+        reason: Option<String>,
+    },
+    #[error("permission denied (reason: {reason:?}): {message}")]
+    PermissionDenied {
+        reason: Option<String>,
+        message: String,
+    },
     #[error("temporary server error (HTTP {status})")]
     ServerError { status: u16 },
     #[error("unauthorized (HTTP 401)")]
@@ -51,9 +59,19 @@ impl From<GoogleError> for AppError {
             GoogleError::RefreshTokenUnavailable | GoogleError::Unauthorized => {
                 AppError::AuthRequired(err.to_string())
             }
-            GoogleError::RateLimited { retry_after_secs } => {
-                AppError::RateLimited { retry_after_secs }
-            }
+            GoogleError::RateLimited {
+                retry_after_secs,
+                reason,
+            } => AppError::RateLimited {
+                retry_after_secs,
+                reason,
+            },
+            GoogleError::PermissionDenied { message, reason } => AppError::PermissionDenied(
+                match reason {
+                    Some(r) => format!("{r}: {message}"),
+                    None => message,
+                },
+            ),
             GoogleError::ServerError { .. } => AppError::TransientProvider(err.to_string()),
             GoogleError::InvalidPageToken => AppError::InvalidPageToken,
             GoogleError::Network(msg) => AppError::Offline(msg),

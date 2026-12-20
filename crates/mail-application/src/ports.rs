@@ -1,4 +1,5 @@
 use crate::error::AppResult;
+use crate::quota::{QuotaMetricsSnapshot, RequestPriority};
 use async_trait::async_trait;
 use mail_domain::{
     Account, AccountId, FetchedMessage, MailboxFolder, Message, MessageBody, MessageId,
@@ -126,6 +127,7 @@ pub trait MailProvider: Send + Sync {
         include_spam_trash: bool,
         page_token: Option<&str>,
         max_results: u32,
+        priority: RequestPriority,
     ) -> AppResult<MessageIdPage>;
 
     /// Fetches metadata for a single message (headers, snippet, labels, internalDate).
@@ -133,6 +135,7 @@ pub trait MailProvider: Send + Sync {
         &self,
         email: &str,
         provider_message_id: &str,
+        priority: RequestPriority,
     ) -> AppResult<FetchedMessage>;
 
     /// Fetches the full message including parsed text and sanitized HTML bodies.
@@ -140,5 +143,14 @@ pub trait MailProvider: Send + Sync {
         &self,
         email: &str,
         provider_message_id: &str,
+        priority: RequestPriority,
     ) -> AppResult<FetchedMessage>;
+
+    /// Returns the current per-account quota/request metrics snapshot if supported.
+    async fn quota_metrics(&self, _email: &str) -> QuotaMetricsSnapshot {
+        QuotaMetricsSnapshot::default()
+    }
+
+    /// Records a local cache hit for observability.
+    async fn record_cache_hit(&self, _email: &str) {}
 }

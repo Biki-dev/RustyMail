@@ -48,12 +48,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDisconnect,
 }) => {
   const archiveDone = syncOverview?.archive.status === 'completed';
+  const inboxDone = syncOverview?.inbox.status === 'completed';
+  const isRateLimited =
+    syncOverview?.inbox.status === 'rate_limited' ||
+    syncOverview?.archive.status === 'rate_limited';
   const isPaused = Boolean(syncOverview?.is_paused);
   const isRunning = Boolean(syncOverview?.is_running);
 
   let syncLabel = 'Local cache ready';
   if (syncOverview?.is_offline) {
     syncLabel = 'Offline — cached mode';
+  } else if (isRateLimited) {
+    syncLabel =
+      syncOverview?.status_message ??
+      'Archive synchronization paused due to rate limiting. Retrying shortly.';
   } else if (isPaused) {
     syncLabel = 'Sync paused';
   } else if (isRunning) {
@@ -62,6 +70,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     syncLabel = 'Sync error';
   } else if (archiveDone) {
     syncLabel = 'Archive indexed';
+  } else if (inboxDone) {
+    syncLabel = 'Inbox synced';
   }
 
   return (

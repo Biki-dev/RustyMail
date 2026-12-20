@@ -223,14 +223,26 @@ mod tests {
         assert_eq!(email, "me@gmail.com");
 
         let list = provider
-            .list_message_ids("me@gmail.com", &["INBOX"], None, false, None, 50)
+            .list_message_ids(
+                "me@gmail.com",
+                &["INBOX"],
+                None,
+                false,
+                None,
+                50,
+                mail_application::RequestPriority::Background,
+            )
             .await
             .expect("list");
         assert_eq!(list.provider_message_ids, vec!["m1", "m2"]);
         assert_eq!(list.next_page_token.as_deref(), Some("next-2"));
 
         let full = provider
-            .get_message_full("me@gmail.com", "m1")
+            .get_message_full(
+                "me@gmail.com",
+                "m1",
+                mail_application::RequestPriority::Interactive,
+            )
             .await
             .expect("full");
         assert_eq!(full.sender.name.as_deref(), Some("Smith, Alice"));
@@ -267,13 +279,18 @@ mod tests {
             .mount(&server)
             .await;
         let err = provider
-            .get_message_metadata("me@gmail.com", "rate")
+            .get_message_metadata(
+                "me@gmail.com",
+                "rate",
+                mail_application::RequestPriority::Background,
+            )
             .await
             .unwrap_err();
         assert!(matches!(
             err,
             AppError::RateLimited {
-                retry_after_secs: Some(7)
+                retry_after_secs: Some(7),
+                ..
             }
         ));
 
@@ -284,7 +301,11 @@ mod tests {
             .mount(&server)
             .await;
         let err = provider
-            .get_message_metadata("me@gmail.com", "srv")
+            .get_message_metadata(
+                "me@gmail.com",
+                "srv",
+                mail_application::RequestPriority::Background,
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, AppError::TransientProvider(_)));
@@ -296,7 +317,11 @@ mod tests {
             .mount(&server)
             .await;
         let err = provider
-            .get_message_metadata("me@gmail.com", "bad")
+            .get_message_metadata(
+                "me@gmail.com",
+                "bad",
+                mail_application::RequestPriority::Background,
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, AppError::Provider(_)));
@@ -308,7 +333,11 @@ mod tests {
             .mount(&server)
             .await;
         let err = provider
-            .get_message_metadata("me@gmail.com", "unauth")
+            .get_message_metadata(
+                "me@gmail.com",
+                "unauth",
+                mail_application::RequestPriority::Background,
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, AppError::AuthRequired(_)));
@@ -351,5 +380,174 @@ mod tests {
             .as_deref()
             .unwrap_or("")
             .contains("<script"));
+    }
+
+    #[tokio::test]
+    async fn gmail_metadata_uses_metadata_format_and_required_headers() {
+        let server = MockServer::start().await;
+        let provider = test_provider(&server, "me@gmail.com", "rt-1");
+
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "tok",
+                "expires_in": 3600
+            })))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/users/me/messages/meta-1"))
+            .and(wiremock::matchers::query_param("format", "metadata"))
+            .and(wiremock::matchers::query_param("metadataHeaders", "From"))
+            .and(wiremock::matchers::query_param("metadataHeaders", "To"))
+            .and(wiremock::matchers::query_param("metadataHeaders", "Cc"))
+            .and(wiremock::matchers::query_param("metadataHeaders", "Subject"))
+            .and(wiremock::matchers::query_param("metadataHeaders", "Date"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "meta-1",
+                "threadId": "th-1",
+                "snippet": "Only metadata",
+                "labelIds": ["INBOX"],
+                "internalDate": "1700000000000",
+                "payload": {
+                    "headers": [
+                        { "name": "From", "value": "alice@example.com" },
+                        { "name": "Subject", "value": "Metadata Only" }
+                    ]
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        let msg = provider
+            .get_message_metadata(
+                "me@gmail.com",
+                "meta-1",
+                mail_application::RequestPriority::Interactive,
+            )
+            .await
+            .expect("metadata");
+        assert!(!msg.body_loaded);
+        assert!(msg.text_body.is_none());
+        assert_eq!(msg.subject, "Metadata Only");
+    }
+
+    #[tokio::test]
+    async fn gmail_distinguishes_403_quota_from_403_permission_errors() {
+        let server = MockServer::start().await;
+        let provider = test_provider(&server, "me@gmail.com", "rt-1");
+
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "tok",
+                "expires_in": 3600
+            })))
+            .mount(&server)
+            .await;
+
+        // 403 rateLimitExceeded -> RateLimited
+        Mock::given(method("GET"))
+            .and(path("/users/me/messages/q1"))
+            .respond_with(
+                ResponseTemplate::new(403)
+                    .insert_header("Retry-After", "5")
+                    .set_body_json(serde_json::json!({
+                        "error": {
+                            "code": 403,
+                            "message": "Quota exceeded for quota metric 'Total Query Cost'",
+                            "errors": [{ "reason": "rateLimitExceeded" }]
+                        }
+                    })),
+            )
+            .mount(&server)
+            .await;
+
+        let err = provider
+            .get_message_metadata(
+                "me@gmail.com",
+                "q1",
+                mail_application::RequestPriority::Background,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            AppError::RateLimited {
+                retry_after_secs: Some(5),
+                reason: Some(ref r),
+            } if r == "rateLimitExceeded"
+        ));
+
+        // 403 userRateLimitExceeded -> RateLimited
+        Mock::given(method("GET"))
+            .and(path("/users/me/messages/q2"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+                "error": {
+                    "code": 403,
+                    "message": "User-rate limit exceeded.",
+                    "errors": [{ "reason": "userRateLimitExceeded" }]
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        let err = provider
+            .get_message_metadata(
+                "me@gmail.com",
+                "q2",
+                mail_application::RequestPriority::Background,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::RateLimited { .. }));
+
+        // 403 insufficientPermissions -> PermissionDenied (NOT RateLimited)
+        Mock::given(method("GET"))
+            .and(path("/users/me/messages/perm1"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+                "error": {
+                    "code": 403,
+                    "message": "Request had insufficient authentication scopes.",
+                    "errors": [{ "reason": "insufficientPermissions" }]
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        let err = provider
+            .get_message_metadata(
+                "me@gmail.com",
+                "perm1",
+                mail_application::RequestPriority::Background,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::PermissionDenied(_)));
+        assert!(!err.is_rate_limited());
+
+        // 403 domainPolicy -> PermissionDenied (NOT RateLimited)
+        Mock::given(method("GET"))
+            .and(path("/users/me/messages/dom1"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+                "error": {
+                    "code": 403,
+                    "message": "Blocked by domain policy.",
+                    "errors": [{ "reason": "domainPolicy" }]
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        let err = provider
+            .get_message_metadata(
+                "me@gmail.com",
+                "dom1",
+                mail_application::RequestPriority::Background,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::PermissionDenied(_)));
     }
 }
