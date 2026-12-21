@@ -7,7 +7,7 @@ import {
   InboxIcon,
   MailLogo,
   MoonIcon,
-  PenIcon,
+  SearchIcon,
   SendIcon,
   StarIcon,
   SunIcon,
@@ -17,35 +17,61 @@ import {
 interface SidebarProps {
   activeFolder: MailboxFolder;
   onSelectFolder: (folder: MailboxFolder) => void;
+  inboxUnreadCount: number;
   account: Account;
   syncOverview: SyncOverview | null;
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
+  onOpenSearch: () => void;
   onPauseSync: () => void;
   onResumeSync: () => void;
   onDisconnect: () => void;
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
 }
 
-const FOLDERS: { id: MailboxFolder; label: string; icon: React.ReactNode }[] = [
-  { id: 'inbox', label: 'Inbox', icon: <InboxIcon size={15} /> },
-  { id: 'starred', label: 'Starred', icon: <StarIcon size={15} /> },
-  { id: 'sent', label: 'Sent', icon: <SendIcon size={15} /> },
-  { id: 'drafts', label: 'Drafts', icon: <FileIcon size={15} /> },
-  { id: 'archive', label: 'Archive', icon: <ArchiveIcon size={15} /> },
-  { id: 'spam', label: 'Spam', icon: <AlertIcon size={15} /> },
-  { id: 'trash', label: 'Trash', icon: <TrashIcon size={15} /> },
+const PRIMARY_FOLDERS: Array<{
+  id: MailboxFolder;
+  label: string;
+  icon: React.FC<{ size?: number }>;
+}> = [
+  { id: 'inbox', label: 'Inbox', icon: InboxIcon },
+  { id: 'starred', label: 'Starred', icon: StarIcon },
+];
+
+const MAILBOX_FOLDERS: Array<{
+  id: MailboxFolder;
+  label: string;
+  icon: React.FC<{ size?: number }>;
+}> = [
+  { id: 'sent', label: 'Sent', icon: SendIcon },
+  { id: 'drafts', label: 'Drafts', icon: FileIcon },
+];
+
+const STORAGE_FOLDERS: Array<{
+  id: MailboxFolder;
+  label: string;
+  icon: React.FC<{ size?: number }>;
+}> = [
+  { id: 'archive', label: 'Archive', icon: ArchiveIcon },
+  { id: 'spam', label: 'Spam', icon: AlertIcon },
+  { id: 'trash', label: 'Trash', icon: TrashIcon },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({
   activeFolder,
   onSelectFolder,
+  inboxUnreadCount,
   account,
   syncOverview,
   theme,
   onToggleTheme,
+  onOpenSearch,
   onPauseSync,
   onResumeSync,
   onDisconnect,
+  mobileOpen = false,
+  onCloseMobile,
 }) => {
   const archiveDone = syncOverview?.archive.status === 'completed';
   const inboxDone = syncOverview?.inbox.status === 'completed';
@@ -54,97 +80,139 @@ export const Sidebar: React.FC<SidebarProps> = ({
     syncOverview?.archive.status === 'rate_limited';
   const isPaused = Boolean(syncOverview?.is_paused);
   const isRunning = Boolean(syncOverview?.is_running);
+  const isOffline = Boolean(syncOverview?.is_offline);
+  const hasError =
+    syncOverview?.inbox.status === 'error' || syncOverview?.archive.status === 'error';
 
-  let syncLabel = 'Local cache ready';
-  if (syncOverview?.is_offline) {
-    syncLabel = 'Offline — cached mode';
+  let syncLabel = 'Synced';
+  let statusTone: 'ok' | 'syncing' | 'paused' | 'offline' | 'error' = 'ok';
+  if (isOffline) {
+    syncLabel = 'Offline';
+    statusTone = 'offline';
   } else if (isRateLimited) {
-    syncLabel =
-      syncOverview?.status_message ??
-      'Archive synchronization paused due to rate limiting. Retrying shortly.';
+    syncLabel = 'Retrying shortly';
+    statusTone = 'paused';
   } else if (isPaused) {
-    syncLabel = 'Sync paused';
+    syncLabel = 'Paused';
+    statusTone = 'paused';
+  } else if (hasError && !isRunning) {
+    syncLabel = 'Sync issue';
+    statusTone = 'error';
   } else if (isRunning) {
-    syncLabel = 'Syncing mailbox…';
-  } else if (syncOverview?.archive.status === 'error') {
-    syncLabel = 'Sync error';
+    syncLabel = 'Syncing…';
+    statusTone = 'syncing';
   } else if (archiveDone) {
-    syncLabel = 'Archive indexed';
+    syncLabel = 'Synced';
   } else if (inboxDone) {
     syncLabel = 'Inbox synced';
   }
 
+  const handleSelect = (folder: MailboxFolder) => {
+    onSelectFolder(folder);
+    onCloseMobile?.();
+  };
+
+  const renderFolderBtn = (item: {
+    id: MailboxFolder;
+    label: string;
+    icon: React.FC<{ size?: number }>;
+  }) => {
+    const Icon = item.icon;
+    const active = activeFolder === item.id;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        className={`nav-item ${active ? 'active' : ''}`}
+        onClick={() => handleSelect(item.id)}
+        aria-current={active ? 'page' : undefined}
+      >
+        <Icon size={15} />
+        <span className="nav-label">{item.label}</span>
+        {item.id === 'inbox' && inboxUnreadCount > 0 && (
+          <span className="nav-count" aria-label={`${inboxUnreadCount} unread`}>
+            {inboxUnreadCount}
+          </span>
+        )}
+      </button>
+    );
+  };
+
   return (
-    <aside className="sidebar" aria-label="Mailbox navigation">
-      <div className="brand-row">
-        <div className="brand-name">
+    <aside
+      className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}
+      aria-label="Mail folders"
+    >
+      <div className="sidebar-top">
+        <div className="brand" title={account.email}>
           <MailLogo size={20} />
-          <span>RustyMail</span>
         </div>
         <button
           type="button"
-          className="icon-btn"
-          onClick={onToggleTheme}
-          aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-          title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          className="toolbar-icon-btn"
+          aria-label="Focus search"
+          title="Search (/)"
+          onClick={() => {
+            onOpenSearch();
+            onCloseMobile?.();
+          }}
         >
-          {theme === 'dark' ? <SunIcon size={15} /> : <MoonIcon size={15} />}
+          <SearchIcon size={15} />
         </button>
       </div>
 
-      <button
-        type="button"
-        className="compose-btn"
-        disabled
-        title="Composing is not available in this read-only MVP"
-      >
-        <PenIcon size={14} />
-        <span>Compose (read-only)</span>
-      </button>
+      <nav className="nav-groups">
+        <div className="nav-group">{PRIMARY_FOLDERS.map(renderFolderBtn)}</div>
 
-      <nav className="nav-list">
-        {FOLDERS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className={`nav-item ${activeFolder === item.id ? 'active' : ''}`}
-            onClick={() => onSelectFolder(item.id)}
-            aria-current={activeFolder === item.id ? 'page' : undefined}
-          >
-            {item.icon}
-            <span>{item.label}</span>
-          </button>
-        ))}
+        <div className="nav-group">
+          <div className="nav-section-label">Mailboxes</div>
+          {MAILBOX_FOLDERS.map(renderFolderBtn)}
+        </div>
+
+        <div className="nav-group">
+          <div className="nav-section-label">Storage</div>
+          {STORAGE_FOLDERS.map(renderFolderBtn)}
+        </div>
       </nav>
 
       <div className="sidebar-footer">
         {syncOverview && (
-          <div className="sync-card" data-testid="sync-card">
-            <div className="sync-card-row">
-              <strong>{syncLabel}</strong>
-              {isPaused ? (
-                <button type="button" className="link-btn" onClick={onResumeSync}>
-                  Resume
-                </button>
-              ) : (
-                <button type="button" className="link-btn" onClick={onPauseSync}>
-                  Pause
-                </button>
-              )}
-            </div>
-            <div className="sync-card-meta">
-              {syncOverview.indexed_messages.toLocaleString()} messages ·{' '}
-              {syncOverview.hydrated_bodies.toLocaleString()} bodies indexed
-            </div>
+          <div className="sync-meta-row" data-testid="sync-card">
+            <span className="sync-meta-count">
+              {syncOverview.indexed_messages.toLocaleString()} messages
+            </span>
+            {isPaused ? (
+              <button type="button" className="link-btn" onClick={onResumeSync}>
+                Resume
+              </button>
+            ) : (
+              <button type="button" className="link-btn" onClick={onPauseSync}>
+                Pause
+              </button>
+            )}
           </div>
         )}
 
-        <div className="account-footer">
-          <span className="account-footer-email" title={account.email}>
-            {account.email}
-          </span>
-          <button type="button" className="disconnect-btn" onClick={onDisconnect}>
-            Sign out
+        <div className="sidebar-bottom-bar">
+          <button
+            type="button"
+            className="sidebar-icon-btn"
+            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            onClick={onToggleTheme}
+          >
+            {theme === 'dark' ? <SunIcon size={15} /> : <MoonIcon size={15} />}
+          </button>
+
+          <button
+            type="button"
+            className={`status-indicator ${statusTone}`}
+            data-testid="sync-status-pill"
+            title={`${account.email} — Click to disconnect`}
+            onClick={onDisconnect}
+          >
+            <span className="status-dot" aria-hidden="true" />
+            <span>{syncLabel}</span>
           </button>
         </div>
       </div>
