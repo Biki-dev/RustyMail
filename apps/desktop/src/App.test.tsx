@@ -247,4 +247,127 @@ describe('RustyMail App', () => {
     expect(screen.getByText('SQLite read failed')).toBeInTheDocument();
     expect(screen.getByTestId('sync-status-pill')).toHaveTextContent('Offline');
   });
+
+  it('filters by unread, toggles display previews, and opens keyboard shortcuts dialog', async () => {
+    const todayMs = Date.now() - 1000 * 60 * 5;
+    const messages: MessageSummary[] = [
+      { ...SAMPLE_MESSAGES[0], internal_date_ms: todayMs, is_read: false, custom_labels: ['Work'] },
+      { ...SAMPLE_MESSAGES[1], internal_date_ms: todayMs - 1000 * 60 * 60 * 48, is_read: true },
+    ];
+    const client = createMockClient({
+      getBootstrap: vi.fn().mockResolvedValue({
+        accounts: [SAMPLE_ACCOUNT],
+        provider_configured: true,
+      }),
+      listMessages: vi.fn().mockResolvedValue({
+        items: messages,
+        next_cursor: null,
+        has_more: false,
+      }),
+    });
+
+    render(<App client={client} />);
+    expect(await screen.findByText('Today')).toBeInTheDocument();
+    expect(screen.getByText('Earlier')).toBeInTheDocument();
+
+    // Filter to Unread only
+    fireEvent.click(screen.getByRole('button', { name: 'Filter messages' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Unread only' }));
+    expect(screen.queryByText('Rust workspace notes')).not.toBeInTheDocument();
+    expect(screen.getByText('Welcome to RustyMail')).toBeInTheDocument();
+
+    // Reset filters
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    expect(screen.getByText('Rust workspace notes')).toBeInTheDocument();
+
+    // Display -> Show previews
+    fireEvent.click(screen.getByRole('button', { name: 'Display options' }));
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Show previews' }));
+    expect(screen.getByText('Local-first email synced to SQLite')).toBeInTheDocument();
+
+    // Keyboard shortcuts dialog
+    fireEvent.click(screen.getByRole('button', { name: 'Keyboard shortcuts' }));
+    expect(await screen.findByRole('dialog', { name: 'Keyboard shortcuts' })).toBeInTheDocument();
+    expect(screen.getByText('Next message')).toBeInTheDocument();
+  });
+
+  it('collapses reading pane to reveal label chips, edits labels, and runs message actions', async () => {
+    const setMessageLabels = vi.fn().mockResolvedValue(['Work', 'Urgent']);
+    const createLabel = vi.fn().mockResolvedValue({
+      id: 'lbl-urgent',
+      account_id: 'acc-1',
+      name: 'Urgent',
+      color: 'rose',
+    });
+    const setMessageStarred = vi.fn().mockResolvedValue(undefined);
+    const setMessageRead = vi.fn().mockResolvedValue(undefined);
+    const moveMessageFolder = vi.fn().mockResolvedValue(undefined);
+
+    const messages: MessageSummary[] = [
+      { ...SAMPLE_MESSAGES[0], custom_labels: ['Work'] },
+    ];
+    const client = createMockClient({
+      getBootstrap: vi.fn().mockResolvedValue({
+        accounts: [SAMPLE_ACCOUNT],
+        provider_configured: true,
+      }),
+      listMessages: vi.fn().mockResolvedValue({
+        items: messages,
+        next_cursor: null,
+        has_more: false,
+      }),
+      getMessage: vi.fn().mockResolvedValue({
+        summary: { ...SAMPLE_MESSAGES[0], is_read: true, custom_labels: ['Work'] },
+        body: {
+          message_id: 'msg-1',
+          text_body: 'Body loaded',
+          sanitized_html_body: null,
+          downloaded_at_ms: 1700000300000,
+        },
+      }),
+      listLabels: vi.fn().mockResolvedValue([]),
+      setMessageLabels,
+      createLabel,
+      setMessageStarred,
+      setMessageRead,
+      moveMessageFolder,
+    });
+
+    render(<App client={client} />);
+    await screen.findByText('Welcome to RustyMail');
+
+    // Reading pane open: shows +1 badge in inbox row
+    expect(screen.getByText('+1')).toBeInTheDocument();
+
+    // Collapse reading pane: shows individual chip
+    fireEvent.click(screen.getAllByRole('button', { name: 'Collapse reading pane' })[0]);
+    expect(screen.queryByText('+1')).not.toBeInTheDocument();
+    expect(screen.getByText('Work')).toBeInTheDocument();
+
+    // Open label editor & create a new label
+    fireEvent.click(screen.getByText('Work'));
+    const labelInput = await screen.findByPlaceholderText('Find or create a label...');
+    fireEvent.change(labelInput, { target: { value: 'Urgent' } });
+    fireEvent.click(screen.getByText(/Create/i));
+
+    await waitFor(() => {
+      expect(createLabel).toHaveBeenCalledWith('acc-1', 'Urgent');
+      expect(setMessageLabels).toHaveBeenCalledWith('acc-1', 'msg-1', ['Work', 'Urgent']);
+    });
+
+    // Re-expand reading pane, open message, and test Unstar / Mark unread / Archive
+    fireEvent.click(screen.getByRole('button', { name: 'Expand reading pane' }));
+    fireEvent.click(screen.getByText('Welcome to RustyMail'));
+
+    const starBtn = await screen.findByRole('button', { name: 'Unstar message' });
+    fireEvent.click(starBtn);
+    await waitFor(() => expect(setMessageStarred).toHaveBeenCalledWith('acc-1', 'msg-1', false));
+
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Mark as unread' }));
+    await waitFor(() => expect(setMessageRead).toHaveBeenCalledWith('acc-1', 'msg-1', false));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Archive message' }));
+    await waitFor(() => expect(moveMessageFolder).toHaveBeenCalledWith('acc-1', 'msg-1', 'archive'));
+  });
 });
