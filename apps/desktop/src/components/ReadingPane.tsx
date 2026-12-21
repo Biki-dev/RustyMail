@@ -50,6 +50,7 @@ interface ReadingPaneProps {
   availableLabels: string[];
   onToggleMessageLabel: (messageId: string, label: string) => void;
   onCreateLabel: (name: string, targetMessageId?: string) => void;
+  onDeleteLabel: (label: string) => void;
   onOpenExternalUrl: (url: string) => void;
 }
 
@@ -114,6 +115,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
   availableLabels,
   onToggleMessageLabel,
   onCreateLabel,
+  onDeleteLabel,
   onOpenExternalUrl,
 }) => {
   const [viewMode, setViewMode] = useState<'text' | 'html'>('text');
@@ -397,6 +399,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
                         selectedLabels={msgLabels}
                         onToggleLabel={(lbl) => onToggleMessageLabel(summary.id, lbl)}
                         onCreateLabel={(name) => onCreateLabel(name, summary.id)}
+                        onDeleteLabel={onDeleteLabel}
                         onClose={() => setLabelEditorOpen(false)}
                       />
                     )}

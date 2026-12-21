@@ -57,6 +57,51 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [storedLabels, setStoredLabels] = useState<string[]>(DEFAULT_LABELS);
+  const [listWidth, setListWidth] = useState<number | null>(() => {
+    try {
+      const saved = window.localStorage.getItem('rustymail.listWidth');
+      if (saved) {
+        const parsed = Number(saved);
+        if (Number.isFinite(parsed) && parsed >= 240 && parsed <= 600) {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  });
+
+  const startResizingList = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const listEl = e.currentTarget.previousElementSibling as HTMLElement | null;
+      const initialWidth = listWidth ?? listEl?.getBoundingClientRect().width ?? 320;
+      document.body.classList.add('resizing-panes');
+
+      const onMouseMove = (moveEvent: MouseEvent) => {
+        const delta = moveEvent.clientX - startX;
+        const clamped = Math.max(240, Math.min(600, Math.round(initialWidth + delta)));
+        setListWidth(clamped);
+        try {
+          window.localStorage.setItem('rustymail.listWidth', String(clamped));
+        } catch {
+          // ignore
+        }
+      };
+
+      const onMouseUp = () => {
+        document.body.classList.remove('resizing-panes');
+        window.removeEventListener('mousemove', onMouseMove);
+        window.removeEventListener('mouseup', onMouseUp);
+      };
+
+      window.addEventListener('mousemove', onMouseMove);
+      window.addEventListener('mouseup', onMouseUp);
+    },
+    [listWidth],
+  );
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const activeMessageRequestRef = useRef<string | null>(null);
@@ -191,7 +236,6 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
           const primary = boot.accounts[0];
           setAccount(primary);
           await Promise.all([
-            loadFolder(primary.id, 'inbox'),
             loadSyncStatus(primary.id),
             loadLabels(primary.id),
           ]);
@@ -385,6 +429,35 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
     [account, client, handleToggleMessageLabel],
   );
 
+  const handleDeleteLabel = useCallback(
+    async (name: string) => {
+      if (!account) return;
+      const lower = name.trim().toLowerCase();
+      setStoredLabels((prev) => prev.filter((l) => l.toLowerCase() !== lower));
+      const strip = (list?: string[]) =>
+        (list ?? []).filter((l) => l.toLowerCase() !== lower);
+      setMessages((prev) =>
+        prev.map((m) => ({ ...m, custom_labels: strip(m.custom_labels) })),
+      );
+      setSelectedSummary((prev) =>
+        prev ? { ...prev, custom_labels: strip(prev.custom_labels) } : prev,
+      );
+      setSelectedMessage((prev) =>
+        prev
+          ? {
+              ...prev,
+              summary: {
+                ...prev.summary,
+                custom_labels: strip(prev.summary.custom_labels),
+              },
+            }
+          : prev,
+      );
+      await client.deleteLabel?.(account.id, name).catch(() => {});
+    },
+    [account, client],
+  );
+
   // Keyboard navigation.
   useEffect(() => {
     if (!account) return;
@@ -477,7 +550,6 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
       setAccount(connected);
       setActiveFolder('inbox');
       await Promise.all([
-        loadFolder(connected.id, 'inbox'),
         loadSyncStatus(connected.id),
         loadLabels(connected.id),
       ]);
@@ -610,7 +682,6 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
         syncOverview={syncOverview}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-        onOpenSearch={() => searchInputRef.current?.focus()}
         onPauseSync={handlePauseSync}
         onResumeSync={handleResumeSync}
         onDisconnect={handleDisconnect}
@@ -643,44 +714,56 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
           availableLabels={availableLabels}
           onToggleMessageLabel={(id, lbl) => void handleToggleMessageLabel(id, lbl)}
           onCreateLabel={(name, targetId) => void handleCreateLabel(name, targetId)}
+          onDeleteLabel={(lbl) => void handleDeleteLabel(lbl)}
+          listWidth={listWidth}
         />
 
         {readingPaneOpen && (
-          <ReadingPane
-            activeFolder={activeFolder}
-            selectedSummary={selectedSummary}
-            message={selectedMessage}
-            isLoadingBody={loadingBody}
-            bodyError={bodyError}
-            isOffline={Boolean(syncOverview?.is_offline)}
-            readingPaneOpen={readingPaneOpen}
-            onToggleReadingPane={() => setReadingPaneOpen((v) => !v)}
-            onBackToList={() => {
-              setSelectedSummary(null);
-              setSelectedMessage(null);
-            }}
-            hasPrev={selectedIndex > 0}
-            hasNext={selectedIndex >= 0 && selectedIndex < messages.length - 1}
-            onPrevMessage={() => {
-              if (selectedIndex > 0) {
-                void openMessage(account.id, messages[selectedIndex - 1]);
-              }
-            }}
-            onNextMessage={() => {
-              if (selectedIndex >= 0 && selectedIndex < messages.length - 1) {
-                void openMessage(account.id, messages[selectedIndex + 1]);
-              }
-            }}
-            onToggleStar={(s) => void handleToggleStar(s)}
-            onToggleRead={(s) => void handleToggleRead(s)}
-            onArchive={(s) => void handleMoveFolder(s, 'archive')}
-            onTrash={(s) => void handleMoveFolder(s, 'trash')}
-            onMoveToInbox={(s) => void handleMoveFolder(s, 'inbox')}
-            availableLabels={availableLabels}
-            onToggleMessageLabel={(id, lbl) => void handleToggleMessageLabel(id, lbl)}
-            onCreateLabel={(name, targetId) => void handleCreateLabel(name, targetId)}
-            onOpenExternalUrl={handleOpenExternalUrl}
-          />
+          <>
+            <div
+              className="pane-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize message list"
+              onMouseDown={startResizingList}
+            />
+            <ReadingPane
+              activeFolder={activeFolder}
+              selectedSummary={selectedSummary}
+              message={selectedMessage}
+              isLoadingBody={loadingBody}
+              bodyError={bodyError}
+              isOffline={Boolean(syncOverview?.is_offline)}
+              readingPaneOpen={readingPaneOpen}
+              onToggleReadingPane={() => setReadingPaneOpen((v) => !v)}
+              onBackToList={() => {
+                setSelectedSummary(null);
+                setSelectedMessage(null);
+              }}
+              hasPrev={selectedIndex > 0}
+              hasNext={selectedIndex >= 0 && selectedIndex < messages.length - 1}
+              onPrevMessage={() => {
+                if (selectedIndex > 0) {
+                  void openMessage(account.id, messages[selectedIndex - 1]);
+                }
+              }}
+              onNextMessage={() => {
+                if (selectedIndex >= 0 && selectedIndex < messages.length - 1) {
+                  void openMessage(account.id, messages[selectedIndex + 1]);
+                }
+              }}
+              onToggleStar={(s) => void handleToggleStar(s)}
+              onToggleRead={(s) => void handleToggleRead(s)}
+              onArchive={(s) => void handleMoveFolder(s, 'archive')}
+              onTrash={(s) => void handleMoveFolder(s, 'trash')}
+              onMoveToInbox={(s) => void handleMoveFolder(s, 'inbox')}
+              availableLabels={availableLabels}
+              onToggleMessageLabel={(id, lbl) => void handleToggleMessageLabel(id, lbl)}
+              onCreateLabel={(name, targetId) => void handleCreateLabel(name, targetId)}
+              onDeleteLabel={(lbl) => void handleDeleteLabel(lbl)}
+              onOpenExternalUrl={handleOpenExternalUrl}
+            />
+          </>
         )}
       </div>
 

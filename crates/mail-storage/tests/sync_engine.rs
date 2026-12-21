@@ -701,6 +701,14 @@ async fn message_actions_and_custom_labels_persist_in_sqlite() {
     let fetched = service.get_message(&acc_id, &msg_id, false).await.unwrap();
     assert_eq!(fetched.summary.custom_labels, vec!["Work", "Personal"]);
 
+    // Delete "Work" label -> removed from labels table AND from message's custom_labels
+    service.delete_label(&acc_id, "Work").await.unwrap();
+    let remaining_labels = service.list_labels(&acc_id).await.unwrap();
+    assert_eq!(remaining_labels.len(), 1);
+    assert_eq!(remaining_labels[0].name, "Personal");
+    let after_delete = service.get_message(&acc_id, &msg_id, false).await.unwrap();
+    assert_eq!(after_delete.summary.custom_labels, vec!["Personal"]);
+
     // Move to Archive, then Trash, then back to Inbox
     service
         .move_message_folder(&acc_id, &msg_id, MailboxFolder::Archive)

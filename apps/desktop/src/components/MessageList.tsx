@@ -53,6 +53,8 @@ interface MessageListProps {
   availableLabels: string[];
   onToggleMessageLabel: (messageId: string, label: string) => void;
   onCreateLabel: (name: string, targetMessageId?: string) => void;
+  onDeleteLabel: (label: string) => void;
+  listWidth?: number | null;
 }
 
 const FOLDER_LABELS: Record<MailboxFolder, string> = {
@@ -89,6 +91,8 @@ export const MessageList: React.FC<MessageListProps> = ({
   availableLabels,
   onToggleMessageLabel,
   onCreateLabel,
+  onDeleteLabel,
+  listWidth,
 }) => {
   const [readFilter, setReadFilter] = useState<ReadFilter>('all');
   const [labelFilter, setLabelFilter] = useState<string | null>(null);
@@ -100,8 +104,27 @@ export const MessageList: React.FC<MessageListProps> = ({
   const [displayOpen, setDisplayOpen] = useState(false);
   const [labelEditorMsgId, setLabelEditorMsgId] = useState<string | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [isCompactWidth, setIsCompactWidth] = useState(false);
 
+  const listPaneRef = useRef<HTMLElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = listPaneRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const updateWidth = (width: number) => {
+      if (width > 0) {
+        setIsCompactWidth(width < 340);
+      }
+    };
+    const obs = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        updateWidth(entry.contentRect.width);
+      }
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -116,6 +139,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   }, []);
 
   const isSearching = searchQuery.trim().length > 0;
+  const showInlineSearch = !isCompactWidth || isSearching;
   const title = isSearching ? 'Search results' : FOLDER_LABELS[activeFolder];
 
   const visibleMessages = useMemo(() => {
@@ -149,7 +173,9 @@ export const MessageList: React.FC<MessageListProps> = ({
 
   return (
     <section
-      className={`list-pane ${readingPaneOpen ? '' : 'expanded'}`}
+      ref={listPaneRef}
+      className={`list-pane ${readingPaneOpen ? '' : 'expanded'} ${isCompactWidth ? 'compact-width' : ''}`}
+      style={readingPaneOpen && listWidth ? { width: `${listWidth}px` } : undefined}
       aria-label="Message list"
     >
       <div className="pane-header list-pane-header" ref={toolbarRef}>
@@ -170,32 +196,34 @@ export const MessageList: React.FC<MessageListProps> = ({
           )}
         </div>
 
-        <div className={`inline-search ${searchOpen || isSearching ? 'open' : ''}`}>
-          <SearchIcon size={14} />
-          <input
-            ref={searchInputRef}
-            type="search"
-            className="inline-search-input"
-            placeholder="Search mail…"
-            aria-label="Search local emails"
-            value={searchQuery}
-            onFocus={() => setSearchOpen(true)}
-            onBlur={() => {
-              if (!searchQuery) setSearchOpen(false);
-            }}
-            onChange={(e) => onSearchChange(e.target.value)}
-          />
-          {isSearching && (
-            <button
-              type="button"
-              className="search-clear-btn"
-              aria-label="Clear search"
-              onClick={onClearSearch}
-            >
-              <XIcon size={12} />
-            </button>
-          )}
-        </div>
+        {showInlineSearch && (
+          <div className={`inline-search ${searchOpen || isSearching ? 'open' : ''}`}>
+            <SearchIcon size={14} />
+            <input
+              ref={searchInputRef}
+              type="search"
+              className="inline-search-input"
+              placeholder="Search mail…"
+              aria-label="Search local emails"
+              value={searchQuery}
+              onFocus={() => setSearchOpen(true)}
+              onBlur={() => {
+                if (!searchQuery) setSearchOpen(false);
+              }}
+              onChange={(e) => onSearchChange(e.target.value)}
+            />
+            {isSearching && (
+              <button
+                type="button"
+                className="search-clear-btn"
+                aria-label="Clear search"
+                onClick={onClearSearch}
+              >
+                <XIcon size={12} />
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="pane-header-actions">
           <div className="popover-anchor">
@@ -236,64 +264,66 @@ export const MessageList: React.FC<MessageListProps> = ({
                   </button>
                 </div>
 
-                <div className="popover-section">
-                  <div className="popover-section-label">Read status</div>
-                  <button
-                    type="button"
-                    className="popover-option"
-                    role="radio"
-                    aria-checked={readFilter === 'all'}
-                    onClick={() => setReadFilter('all')}
-                  >
-                    <span>All messages</span>
-                    <span className={`radio-dot ${readFilter === 'all' ? 'checked' : ''}`} />
-                  </button>
-                  <button
-                    type="button"
-                    className="popover-option"
-                    role="radio"
-                    aria-checked={readFilter === 'unread'}
-                    onClick={() => setReadFilter('unread')}
-                  >
-                    <span>Unread only</span>
-                    <span className={`radio-dot ${readFilter === 'unread' ? 'checked' : ''}`} />
-                  </button>
-                </div>
+                <div className="filter-popover-scroll">
+                  <div className="popover-section">
+                    <div className="popover-section-label">Read status</div>
+                    <button
+                      type="button"
+                      className="popover-option"
+                      role="radio"
+                      aria-checked={readFilter === 'all'}
+                      onClick={() => setReadFilter('all')}
+                    >
+                      <span>All messages</span>
+                      <span className={`radio-dot ${readFilter === 'all' ? 'checked' : ''}`} />
+                    </button>
+                    <button
+                      type="button"
+                      className="popover-option"
+                      role="radio"
+                      aria-checked={readFilter === 'unread'}
+                      onClick={() => setReadFilter('unread')}
+                    >
+                      <span>Unread only</span>
+                      <span className={`radio-dot ${readFilter === 'unread' ? 'checked' : ''}`} />
+                    </button>
+                  </div>
 
-                <div className="popover-section">
-                  <div className="popover-section-label">Label</div>
-                  <button
-                    type="button"
-                    className="popover-option"
-                    role="radio"
-                    aria-checked={labelFilter === null}
-                    onClick={() => setLabelFilter(null)}
-                  >
-                    <span>All labels</span>
-                    <span className={`radio-dot ${labelFilter === null ? 'checked' : ''}`} />
-                  </button>
-                  {availableLabels.map((lbl) => {
-                    const palette = getLabelPalette(lbl);
-                    const checked = labelFilter === lbl;
-                    return (
-                      <button
-                        key={lbl}
-                        type="button"
-                        className="popover-option"
-                        role="radio"
-                        aria-checked={checked}
-                        onClick={() => setLabelFilter(lbl)}
-                      >
-                        <span
-                          className="label-chip"
-                          style={{ backgroundColor: palette.bg, color: palette.fg }}
+                  <div className="popover-section">
+                    <div className="popover-section-label">Label</div>
+                    <button
+                      type="button"
+                      className="popover-option"
+                      role="radio"
+                      aria-checked={labelFilter === null}
+                      onClick={() => setLabelFilter(null)}
+                    >
+                      <span>All labels</span>
+                      <span className={`radio-dot ${labelFilter === null ? 'checked' : ''}`} />
+                    </button>
+                    {availableLabels.map((lbl) => {
+                      const palette = getLabelPalette(lbl);
+                      const checked = labelFilter === lbl;
+                      return (
+                        <button
+                          key={lbl}
+                          type="button"
+                          className="popover-option"
+                          role="radio"
+                          aria-checked={checked}
+                          onClick={() => setLabelFilter(lbl)}
                         >
-                          {lbl}
-                        </span>
-                        <span className={`radio-dot ${checked ? 'checked' : ''}`} />
-                      </button>
-                    );
-                  })}
+                          <span
+                            className="label-chip"
+                            style={{ backgroundColor: palette.bg, color: palette.fg }}
+                          >
+                            {lbl}
+                          </span>
+                          <span className={`radio-dot ${checked ? 'checked' : ''}`} />
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div className="popover-footer">
@@ -587,6 +617,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                                     onCreateLabel={(name) =>
                                       onCreateLabel(name, msg.id)
                                     }
+                                    onDeleteLabel={onDeleteLabel}
                                     onClose={() => setLabelEditorMsgId(null)}
                                   />
                                 )}

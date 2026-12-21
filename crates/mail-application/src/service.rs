@@ -279,6 +279,16 @@ impl MailService {
             .await
     }
 
+    pub async fn delete_label(&self, account_id: &AccountId, name: &str) -> AppResult<()> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(mail_domain::DomainError::EmptyIdentifier("label_name").into());
+        }
+        self.messages
+            .delete_label(account_id, trimmed, now_ms())
+            .await
+    }
+
     pub async fn set_message_labels(
         &self,
         account_id: &AccountId,
