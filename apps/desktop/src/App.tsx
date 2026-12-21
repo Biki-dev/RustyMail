@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConnectView } from './components/ConnectView';
-import { Header } from './components/Header';
+import { HelpDialog } from './components/HelpDialog';
 import { MessageList } from './components/MessageList';
 import { ReadingPane } from './components/ReadingPane';
 import { Sidebar } from './components/Sidebar';
@@ -18,6 +18,8 @@ import type {
 interface AppProps {
   client?: MailClient;
 }
+
+const DEFAULT_LABELS = ['Work', 'Personal', 'Follow up', 'Updates'];
 
 export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
   const [bootstrapping, setBootstrapping] = useState(true);
@@ -51,6 +53,10 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
   const [bodyError, setBodyError] = useState<string | null>(null);
 
   const [syncOverview, setSyncOverview] = useState<SyncOverview | null>(null);
+  const [readingPaneOpen, setReadingPaneOpen] = useState(true);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [storedLabels, setStoredLabels] = useState<string[]>(DEFAULT_LABELS);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const activeMessageRequestRef = useRef<string | null>(null);
@@ -68,6 +74,29 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
       // ignore storage errors
     }
   }, [theme]);
+
+  const loadLabels = useCallback(
+    async (accId: string) => {
+      if (!client.listLabels) return;
+      try {
+        const list = await client.listLabels(accId);
+        if (list.length > 0) {
+          setStoredLabels((prev) => {
+            const merged = [...prev];
+            for (const item of list) {
+              if (!merged.some((x) => x.toLowerCase() === item.name.toLowerCase())) {
+                merged.push(item.name);
+              }
+            }
+            return merged;
+          });
+        }
+      } catch {
+        // non-fatal
+      }
+    },
+    [client],
+  );
 
   const loadFolder = useCallback(
     async (
@@ -164,6 +193,7 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
           await Promise.all([
             loadFolder(primary.id, 'inbox'),
             loadSyncStatus(primary.id),
+            loadLabels(primary.id),
           ]);
         }
       } catch (err) {
@@ -180,7 +210,7 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
     return () => {
       cancelled = true;
     };
-  }, [client, loadFolder, loadSyncStatus]);
+  }, [client, loadFolder, loadLabels, loadSyncStatus]);
 
   // Subscribe to backend sync events.
   useEffect(() => {
@@ -253,6 +283,108 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
     return () => window.clearTimeout(timer);
   }, [account, activeFolder, searchQuery, client, loadFolder]);
 
+  const handleToggleStar = useCallback(
+    async (summary: MessageSummary) => {
+      if (!account) return;
+      const nextStar = !summary.is_starred;
+      setMessages((prev) =>
+        prev.map((m) => (m.id === summary.id ? { ...m, is_starred: nextStar } : m)),
+      );
+      setSelectedSummary((prev) =>
+        prev && prev.id === summary.id ? { ...prev, is_starred: nextStar } : prev,
+      );
+      setSelectedMessage((prev) =>
+        prev && prev.summary.id === summary.id
+          ? { ...prev, summary: { ...prev.summary, is_starred: nextStar } }
+          : prev,
+      );
+      await client.setMessageStarred?.(account.id, summary.id, nextStar).catch(() => {});
+    },
+    [account, client],
+  );
+
+  const handleToggleRead = useCallback(
+    async (summary: MessageSummary) => {
+      if (!account) return;
+      const nextRead = !summary.is_read;
+      setMessages((prev) =>
+        prev.map((m) => (m.id === summary.id ? { ...m, is_read: nextRead } : m)),
+      );
+      setSelectedSummary((prev) =>
+        prev && prev.id === summary.id ? { ...prev, is_read: nextRead } : prev,
+      );
+      setSelectedMessage((prev) =>
+        prev && prev.summary.id === summary.id
+          ? { ...prev, summary: { ...prev.summary, is_read: nextRead } }
+          : prev,
+      );
+      await client.setMessageRead?.(account.id, summary.id, nextRead).catch(() => {});
+    },
+    [account, client],
+  );
+
+  const handleMoveFolder = useCallback(
+    async (summary: MessageSummary, target: MailboxFolder) => {
+      if (!account) return;
+      setMessages((prev) => prev.filter((m) => m.id !== summary.id));
+      if (selectedSummary?.id === summary.id) {
+        setSelectedSummary(null);
+        setSelectedMessage(null);
+      }
+      await client.moveMessageFolder?.(account.id, summary.id, target).catch(() => {});
+    },
+    [account, client, selectedSummary?.id],
+  );
+
+  const handleToggleMessageLabel = useCallback(
+    async (messageId: string, label: string) => {
+      if (!account) return;
+      const targetMsg =
+        messages.find((m) => m.id === messageId) ??
+        (selectedSummary?.id === messageId ? selectedSummary : null);
+      if (!targetMsg) return;
+
+      const current = targetMsg.custom_labels ?? [];
+      const exists = current.some((l) => l.toLowerCase() === label.toLowerCase());
+      const nextLabels = exists
+        ? current.filter((l) => l.toLowerCase() !== label.toLowerCase())
+        : [...current, label];
+
+      setMessages((prev) =>
+        prev.map((m) => (m.id === messageId ? { ...m, custom_labels: nextLabels } : m)),
+      );
+      setSelectedSummary((prev) =>
+        prev && prev.id === messageId ? { ...prev, custom_labels: nextLabels } : prev,
+      );
+      setSelectedMessage((prev) =>
+        prev && prev.summary.id === messageId
+          ? { ...prev, summary: { ...prev.summary, custom_labels: nextLabels } }
+          : prev,
+      );
+
+      await client.setMessageLabels?.(account.id, messageId, nextLabels).catch(() => {});
+    },
+    [account, client, messages, selectedSummary],
+  );
+
+  const handleCreateLabel = useCallback(
+    async (name: string, targetMessageId?: string) => {
+      if (!account) return;
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      setStoredLabels((prev) =>
+        prev.some((l) => l.toLowerCase() === trimmed.toLowerCase())
+          ? prev
+          : [...prev, trimmed],
+      );
+      await client.createLabel?.(account.id, trimmed).catch(() => {});
+      if (targetMessageId) {
+        await handleToggleMessageLabel(targetMessageId, trimmed);
+      }
+    },
+    [account, client, handleToggleMessageLabel],
+  );
+
   // Keyboard navigation.
   useEffect(() => {
     if (!account) return;
@@ -271,6 +403,10 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
       }
 
       if (e.key === 'Escape') {
+        if (helpOpen) {
+          setHelpOpen(false);
+          return;
+        }
         if (searchQueryRef.current) {
           setSearchQuery('');
         }
@@ -282,7 +418,13 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
 
       if (isTyping) return;
 
-      if (e.key === 'j' || e.key === 'ArrowDown') {
+      if (e.key === '?') {
+        e.preventDefault();
+        setHelpOpen((v) => !v);
+      } else if (e.key === '\\') {
+        e.preventDefault();
+        setReadingPaneOpen((v) => !v);
+      } else if (e.key === 'j' || e.key === 'ArrowDown') {
         if (messages.length === 0) return;
         e.preventDefault();
         const idx = messages.findIndex((m) => m.id === selectedSummary?.id);
@@ -295,6 +437,18 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
         const prevIdx = idx <= 0 ? 0 : idx - 1;
         const prev = messages[prevIdx];
         if (prev) void openMessage(account.id, prev);
+      } else if (e.key === 'u' && selectedSummary) {
+        e.preventDefault();
+        void handleToggleRead(selectedSummary);
+      } else if (e.key === 's' && selectedSummary) {
+        e.preventDefault();
+        void handleToggleStar(selectedSummary);
+      } else if (e.key === 'e' && selectedSummary) {
+        e.preventDefault();
+        void handleMoveFolder(selectedSummary, 'archive');
+      } else if (e.key === '#' && selectedSummary) {
+        e.preventDefault();
+        void handleMoveFolder(selectedSummary, 'trash');
       } else if (e.key === 'r') {
         e.preventDefault();
         void client.triggerSync(account.id).then(setSyncOverview).catch(() => {});
@@ -303,7 +457,17 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [account, client, messages, openMessage, selectedSummary?.id]);
+  }, [
+    account,
+    client,
+    handleMoveFolder,
+    handleToggleRead,
+    handleToggleStar,
+    helpOpen,
+    messages,
+    openMessage,
+    selectedSummary,
+  ]);
 
   const handleConnect = async () => {
     setIsConnecting(true);
@@ -315,6 +479,7 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
       await Promise.all([
         loadFolder(connected.id, 'inbox'),
         loadSyncStatus(connected.id),
+        loadLabels(connected.id),
       ]);
     } catch (err) {
       setConnectError(err instanceof Error ? err.message : String(err));
@@ -385,6 +550,25 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
     void client.openExternalUrl(url).catch(() => {});
   };
 
+  const availableLabels = useMemo(() => {
+    const merged = [...storedLabels];
+    for (const msg of messages) {
+      for (const lbl of msg.custom_labels ?? []) {
+        if (!merged.some((x) => x.toLowerCase() === lbl.toLowerCase())) {
+          merged.push(lbl);
+        }
+      }
+    }
+    return merged;
+  }, [messages, storedLabels]);
+
+  const inboxUnreadCount = useMemo(() => {
+    if (activeFolder !== 'inbox') return 0;
+    return messages.filter((m) => !m.is_read).length;
+  }, [activeFolder, messages]);
+
+  const selectedIndex = messages.findIndex((m) => m.id === selectedSummary?.id);
+
   if (bootstrapping) {
     return (
       <main className="connect-shell">
@@ -405,54 +589,112 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
   }
 
   return (
-    <div className="app-shell">
+    <div
+      className={`app-shell ${readingPaneOpen ? 'split-open' : 'reader-collapsed'} ${
+        selectedSummary ? 'has-selection' : ''
+      }`}
+    >
+      {mobileSidebarOpen && (
+        <div
+          className="mobile-drawer-backdrop"
+          onClick={() => setMobileSidebarOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
       <Sidebar
         activeFolder={activeFolder}
         onSelectFolder={handleSelectFolder}
+        inboxUnreadCount={inboxUnreadCount}
         account={account}
         syncOverview={syncOverview}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onOpenSearch={() => searchInputRef.current?.focus()}
         onPauseSync={handlePauseSync}
         onResumeSync={handleResumeSync}
         onDisconnect={handleDisconnect}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
       />
 
-      <Header
-        searchInputRef={searchInputRef}
-        searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
-        onClearSearch={() => setSearchQuery('')}
-        account={account}
-        syncOverview={syncOverview}
-        onRefresh={handleRefresh}
-      />
+      <div className="workspace-frame">
+        <MessageList
+          activeFolder={activeFolder}
+          messages={messages}
+          selectedMessageId={selectedSummary?.id ?? null}
+          onSelectMessage={(summary) => void openMessage(account.id, summary)}
+          isLoading={listLoading}
+          isLoadingMore={loadingMore}
+          hasMore={hasMore}
+          onLoadMore={handleLoadMore}
+          searchInputRef={searchInputRef}
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          onClearSearch={() => setSearchQuery('')}
+          searchResult={searchResult}
+          error={listError}
+          isOffline={Boolean(syncOverview?.is_offline)}
+          isSyncing={Boolean(syncOverview?.is_running)}
+          onRefresh={handleRefresh}
+          readingPaneOpen={readingPaneOpen}
+          onToggleReadingPane={() => setReadingPaneOpen((v) => !v)}
+          onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+          availableLabels={availableLabels}
+          onToggleMessageLabel={(id, lbl) => void handleToggleMessageLabel(id, lbl)}
+          onCreateLabel={(name, targetId) => void handleCreateLabel(name, targetId)}
+        />
 
-      <MessageList
-        activeFolder={activeFolder}
-        messages={messages}
-        selectedMessageId={selectedSummary?.id ?? null}
-        onSelectMessage={(summary) => void openMessage(account.id, summary)}
-        isLoading={listLoading}
-        isLoadingMore={loadingMore}
-        hasMore={hasMore}
-        onLoadMore={handleLoadMore}
-        searchQuery={searchQuery}
-        searchResult={searchResult}
-        error={listError}
-        isOffline={Boolean(syncOverview?.is_offline)}
-      />
+        {readingPaneOpen && (
+          <ReadingPane
+            activeFolder={activeFolder}
+            selectedSummary={selectedSummary}
+            message={selectedMessage}
+            isLoadingBody={loadingBody}
+            bodyError={bodyError}
+            isOffline={Boolean(syncOverview?.is_offline)}
+            readingPaneOpen={readingPaneOpen}
+            onToggleReadingPane={() => setReadingPaneOpen((v) => !v)}
+            onBackToList={() => {
+              setSelectedSummary(null);
+              setSelectedMessage(null);
+            }}
+            hasPrev={selectedIndex > 0}
+            hasNext={selectedIndex >= 0 && selectedIndex < messages.length - 1}
+            onPrevMessage={() => {
+              if (selectedIndex > 0) {
+                void openMessage(account.id, messages[selectedIndex - 1]);
+              }
+            }}
+            onNextMessage={() => {
+              if (selectedIndex >= 0 && selectedIndex < messages.length - 1) {
+                void openMessage(account.id, messages[selectedIndex + 1]);
+              }
+            }}
+            onToggleStar={(s) => void handleToggleStar(s)}
+            onToggleRead={(s) => void handleToggleRead(s)}
+            onArchive={(s) => void handleMoveFolder(s, 'archive')}
+            onTrash={(s) => void handleMoveFolder(s, 'trash')}
+            onMoveToInbox={(s) => void handleMoveFolder(s, 'inbox')}
+            availableLabels={availableLabels}
+            onToggleMessageLabel={(id, lbl) => void handleToggleMessageLabel(id, lbl)}
+            onCreateLabel={(name, targetId) => void handleCreateLabel(name, targetId)}
+            onOpenExternalUrl={handleOpenExternalUrl}
+          />
+        )}
+      </div>
 
-      <ReadingPane
-        selectedSummary={selectedSummary}
-        message={selectedMessage}
-        isLoadingBody={loadingBody}
-        bodyError={bodyError}
-        isOffline={Boolean(syncOverview?.is_offline)}
-        onOpenExternalUrl={handleOpenExternalUrl}
-      />
+      <button
+        type="button"
+        className="help-fab"
+        aria-label="Keyboard shortcuts"
+        title="Keyboard shortcuts (?)"
+        onClick={() => setHelpOpen(true)}
+      >
+        ?
+      </button>
+
+      <HelpDialog open={helpOpen} onClose={() => setHelpOpen(false)} />
     </div>
   );
 };
-
-export default App;
