@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use mail_application::{AppResult, MessageRepository};
 use mail_domain::{
     AccountId, AttachmentMetadata, BodyState, EmailAddress, FetchedMessage, MailboxFolder, Message,
-    MessageBody, MessageId, MessagePage, MessageSummary, PageCursor, Recipient,
+    MessageBody, MessageId, MessageLabel, MessagePage, MessageSummary, PageCursor, Recipient,
 };
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension, Row};
 
@@ -148,6 +148,222 @@ impl MessageRepository for SqliteMessageRepository {
             .map_err(Into::into)
     }
 
+    async fn set_message_read(
+        &self,
+        account_id: &AccountId,
+        message_id: &MessageId,
+        is_read: bool,
+        now_ms: i64,
+    ) -> AppResult<()> {
+        let acc_id = account_id.as_str().to_string();
+        let msg_id = message_id.as_str().to_string();
+        let val = i64::from(is_read);
+        self.db
+            .run(move |conn| {
+                conn.execute(
+                    "UPDATE messages SET is_read = ?3, updated_at_ms = ?4
+                     WHERE account_id = ?1 AND id = ?2",
+                    params![acc_id, msg_id, val, now_ms],
+                )?;
+                Ok(())
+            })
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn set_message_starred(
+        &self,
+        account_id: &AccountId,
+        message_id: &MessageId,
+        is_starred: bool,
+        now_ms: i64,
+    ) -> AppResult<()> {
+        let acc_id = account_id.as_str().to_string();
+        let msg_id = message_id.as_str().to_string();
+        self.db
+            .run(move |conn| {
+                let raw_labels: String = conn.query_row(
+                    "SELECT label_ids_json FROM messages WHERE account_id = ?1 AND id = ?2",
+                    params![acc_id, msg_id],
+                    |r| r.get(0),
+                )?;
+                let mut labels: Vec<String> = serde_json::from_str(&raw_labels).unwrap_or_default();
+                labels.retain(|l| l != "STARRED");
+                if is_starred {
+                    labels.push("STARRED".to_string());
+                }
+                let updated_json = serde_json::to_string(&labels).unwrap_or_else(|_| "[]".into());
+                conn.execute(
+                    "UPDATE messages
+                     SET is_starred = ?3, label_ids_json = ?4, updated_at_ms = ?5
+                     WHERE account_id = ?1 AND id = ?2",
+                    params![acc_id, msg_id, i64::from(is_starred), updated_json, now_ms],
+                )?;
+                Ok(())
+            })
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn move_message_folder(
+        &self,
+        account_id: &AccountId,
+        message_id: &MessageId,
+        target: MailboxFolder,
+        now_ms: i64,
+    ) -> AppResult<()> {
+        let acc_id = account_id.as_str().to_string();
+        let msg_id = message_id.as_str().to_string();
+        self.db
+            .run(move |conn| {
+                let raw_labels: String = conn.query_row(
+                    "SELECT label_ids_json FROM messages WHERE account_id = ?1 AND id = ?2",
+                    params![acc_id, msg_id],
+                    |r| r.get(0),
+                )?;
+                let mut labels: Vec<String> = serde_json::from_str(&raw_labels).unwrap_or_default();
+                labels.retain(|l| l != "INBOX" && l != "SPAM" && l != "TRASH");
+                match target {
+                    MailboxFolder::Inbox => labels.push("INBOX".to_string()),
+                    MailboxFolder::Spam => labels.push("SPAM".to_string()),
+                    MailboxFolder::Trash => labels.push("TRASH".to_string()),
+                    MailboxFolder::Archive
+                    | MailboxFolder::Starred
+                    | MailboxFolder::Sent
+                    | MailboxFolder::Drafts => {}
+                }
+                let updated_json = serde_json::to_string(&labels).unwrap_or_else(|_| "[]".into());
+                conn.execute(
+                    "UPDATE messages
+                     SET label_ids_json = ?3, updated_at_ms = ?4
+                     WHERE account_id = ?1 AND id = ?2",
+                    params![acc_id, msg_id, updated_json, now_ms],
+                )?;
+                Ok(())
+            })
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn list_labels(&self, account_id: &AccountId) -> AppResult<Vec<MessageLabel>> {
+        let acc_id = account_id.clone();
+        self.db
+            .run(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, account_id, name, color
+                     FROM labels
+                     WHERE account_id = ?1
+                     ORDER BY name COLLATE NOCASE ASC",
+                )?;
+                let rows = stmt.query_map(params![acc_id.as_str()], |row| {
+                    let id: String = row.get(0)?;
+                    let acc_s: String = row.get(1)?;
+                    let name: String = row.get(2)?;
+                    let color: String = row.get(3)?;
+                    let account_id = AccountId::new(acc_s).map_err(|e| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            1,
+                            rusqlite::types::Type::Text,
+                            Box::new(e),
+                        )
+                    })?;
+                    Ok(MessageLabel {
+                        id,
+                        account_id,
+                        name,
+                        color,
+                    })
+                })?;
+                let mut labels = Vec::new();
+                for row in rows {
+                    labels.push(row?);
+                }
+                Ok(labels)
+            })
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn create_label(
+        &self,
+        account_id: &AccountId,
+        name: &str,
+        color: &str,
+        now_ms: i64,
+    ) -> AppResult<MessageLabel> {
+        let acc_id = account_id.clone();
+        let label_name = name.trim().to_string();
+        let label_color = color.trim().to_string();
+        self.db
+            .run(move |conn| {
+                let existing: Option<(String, String, String)> = conn
+                    .query_row(
+                        "SELECT id, name, color FROM labels WHERE account_id = ?1 AND LOWER(name) = LOWER(?2)",
+                        params![acc_id.as_str(), label_name],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?;
+                if let Some((id, name, color)) = existing {
+                    return Ok(MessageLabel {
+                        id,
+                        account_id: acc_id,
+                        name,
+                        color,
+                    });
+                }
+
+                let id = MessageId::generate().as_str().to_string();
+                conn.execute(
+                    "INSERT INTO labels (id, account_id, name, color, created_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![id, acc_id.as_str(), label_name, label_color, now_ms],
+                )?;
+                Ok(MessageLabel {
+                    id,
+                    account_id: acc_id,
+                    name: label_name,
+                    color: label_color,
+                })
+            })
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn set_message_labels(
+        &self,
+        account_id: &AccountId,
+        message_id: &MessageId,
+        labels: &[String],
+        now_ms: i64,
+    ) -> AppResult<Vec<String>> {
+        let acc_id = account_id.as_str().to_string();
+        let msg_id = message_id.as_str().to_string();
+        let mut deduped = Vec::new();
+        for raw in labels {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty()
+                && !deduped
+                    .iter()
+                    .any(|x: &String| x.eq_ignore_ascii_case(trimmed))
+            {
+                deduped.push(trimmed.to_string());
+            }
+        }
+        self.db
+            .run(move |conn| {
+                let json = serde_json::to_string(&deduped).unwrap_or_else(|_| "[]".into());
+                conn.execute(
+                    "UPDATE messages
+                     SET custom_labels_json = ?3, updated_at_ms = ?4
+                     WHERE account_id = ?1 AND id = ?2",
+                    params![acc_id, msg_id, json, now_ms],
+                )?;
+                Ok(deduped)
+            })
+            .await
+            .map_err(Into::into)
+    }
+
     async fn get_message(
         &self,
         account_id: &AccountId,
@@ -220,7 +436,7 @@ impl MessageRepository for SqliteMessageRepository {
                     "SELECT m.id, m.account_id, m.provider_message_id, m.provider_thread_id,
                             m.sender_name, m.sender_email, m.recipients_json, m.subject,
                             m.snippet, m.internal_date_ms, m.label_ids_json,
-                            m.is_read, m.is_starred, m.attachments_json, m.body_state
+                            m.is_read, m.is_starred, m.attachments_json, m.body_state, m.custom_labels_json
                      FROM messages m
                      WHERE m.account_id = ?1 AND ({folder_clause})"
                 );
@@ -309,7 +525,7 @@ impl MessageRepository for SqliteMessageRepository {
                     "SELECT m.id, m.account_id, m.provider_message_id, m.provider_thread_id,
                             m.sender_name, m.sender_email, m.recipients_json, m.subject,
                             m.snippet, m.internal_date_ms, m.label_ids_json,
-                            m.is_read, m.is_starred, m.attachments_json, m.body_state
+                            m.is_read, m.is_starred, m.attachments_json, m.body_state, m.custom_labels_json
                      FROM messages m
                      WHERE m.account_id = ? AND m.id IN ({placeholders})
                      ORDER BY m.internal_date_ms DESC, m.id DESC"
@@ -383,7 +599,7 @@ impl MessageRepository for SqliteMessageRepository {
                     "SELECT m.id, m.account_id, m.provider_message_id, m.provider_thread_id,
                             m.sender_name, m.sender_email, m.recipients_json, m.subject,
                             m.snippet, m.internal_date_ms, m.label_ids_json,
-                            m.is_read, m.is_starred, m.attachments_json, m.body_state
+                            m.is_read, m.is_starred, m.attachments_json, m.body_state, m.custom_labels_json
                      FROM messages m
                      WHERE m.account_id = ?1 AND m.body_state IN ('missing', 'pending')
                      ORDER BY m.internal_date_ms DESC, m.id DESC
@@ -566,7 +782,7 @@ fn get_summary_conn(
             "SELECT m.id, m.account_id, m.provider_message_id, m.provider_thread_id,
                     m.sender_name, m.sender_email, m.recipients_json, m.subject,
                     m.snippet, m.internal_date_ms, m.label_ids_json,
-                    m.is_read, m.is_starred, m.attachments_json, m.body_state
+                    m.is_read, m.is_starred, m.attachments_json, m.body_state, m.custom_labels_json
              FROM messages m
              WHERE m.account_id = ?1 AND m.id = ?2",
             params![account_id.as_str(), message_id.as_str()],
@@ -622,6 +838,7 @@ fn map_message_summary_row(row: &Row<'_>) -> Result<MessageSummary, rusqlite::Er
     let is_starred_i: i64 = row.get(12)?;
     let attachments_json: String = row.get(13)?;
     let body_state_s: String = row.get(14)?;
+    let custom_labels_json: String = row.get(15)?;
 
     let id = MessageId::new(id_s).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
@@ -631,6 +848,8 @@ fn map_message_summary_row(row: &Row<'_>) -> Result<MessageSummary, rusqlite::Er
     })?;
     let recipients: Vec<Recipient> = serde_json::from_str(&recipients_json).unwrap_or_default();
     let label_ids: Vec<String> = serde_json::from_str(&label_ids_json).unwrap_or_default();
+    let custom_labels: Vec<String> =
+        serde_json::from_str(&custom_labels_json).unwrap_or_default();
     let attachments: Vec<AttachmentMetadata> =
         serde_json::from_str(&attachments_json).unwrap_or_default();
     let body_state = BodyState::from_db_str(&body_state_s).map_err(|e| {
@@ -650,6 +869,7 @@ fn map_message_summary_row(row: &Row<'_>) -> Result<MessageSummary, rusqlite::Er
         snippet,
         internal_date_ms,
         label_ids,
+        custom_labels,
         is_read: is_read_i != 0,
         is_starred: is_starred_i != 0,
         has_attachments,

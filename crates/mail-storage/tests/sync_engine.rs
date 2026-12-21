@@ -627,3 +627,126 @@ async fn auto_poll_fetches_newly_arrived_mail_without_refetching_cached() {
     assert_eq!(inbox.items.len(), 2);
     assert_eq!(inbox.items[0].subject, "Freshly Received");
 }
+
+#[tokio::test]
+async fn message_actions_and_custom_labels_persist_in_sqlite() {
+    let db = SqliteDatabase::open_in_memory().unwrap();
+    let acc_id = AccountId::new("acc-actions").unwrap();
+    let provider = Arc::new(MockProvider::default());
+    provider.seed_msg("m1", "Action Target", 5000, &["INBOX", "UNREAD"]);
+    *provider.inbox_pages.lock().unwrap() = vec![vec!["m1".into()]];
+
+    let (service, _sync_states) = build_service(db, provider);
+    service
+        .accounts
+        .upsert(&Account::new(acc_id.clone(), "me@example.com", Provider::Gmail, 1).unwrap())
+        .await
+        .unwrap();
+
+    let engine = SyncEngine::new(
+        service.clone(),
+        SyncConfig {
+            base_backoff: Duration::from_millis(5),
+            ..Default::default()
+        },
+    );
+    engine.sync_inbox_only(&acc_id).await.unwrap();
+
+    let inbox = service
+        .list_folder(&acc_id, MailboxFolder::Inbox, 10, None)
+        .await
+        .unwrap();
+    let msg_id = inbox.items[0].id.clone();
+
+    // Mark read & then unread
+    service.set_message_read(&acc_id, &msg_id, true).await.unwrap();
+    let msg = service.get_message(&acc_id, &msg_id, false).await.unwrap();
+    assert!(msg.summary.is_read);
+    service.set_message_read(&acc_id, &msg_id, false).await.unwrap();
+    let after_unread = service
+        .list_folder(&acc_id, MailboxFolder::Inbox, 10, None)
+        .await
+        .unwrap();
+    assert!(!after_unread.items[0].is_read);
+
+    // Star & unstar
+    service.set_message_starred(&acc_id, &msg_id, true).await.unwrap();
+    let starred = service
+        .list_folder(&acc_id, MailboxFolder::Starred, 10, None)
+        .await
+        .unwrap();
+    assert_eq!(starred.items.len(), 1);
+    service.set_message_starred(&acc_id, &msg_id, false).await.unwrap();
+    let starred_after = service
+        .list_folder(&acc_id, MailboxFolder::Starred, 10, None)
+        .await
+        .unwrap();
+    assert!(starred_after.items.is_empty());
+
+    // Create labels & assign to message
+    let work = service.create_label(&acc_id, "Work", Some("violet")).await.unwrap();
+    let personal = service.create_label(&acc_id, "Personal", None).await.unwrap();
+    assert_eq!(work.name, "Work");
+    assert_eq!(personal.name, "Personal");
+
+    let labels_list = service.list_labels(&acc_id).await.unwrap();
+    assert_eq!(labels_list.len(), 2);
+
+    let assigned = service
+        .set_message_labels(&acc_id, &msg_id, vec!["Work".into(), "Work".into(), "Personal".into()])
+        .await
+        .unwrap();
+    assert_eq!(assigned, vec!["Work", "Personal"]);
+
+    let fetched = service.get_message(&acc_id, &msg_id, false).await.unwrap();
+    assert_eq!(fetched.summary.custom_labels, vec!["Work", "Personal"]);
+
+    // Move to Archive, then Trash, then back to Inbox
+    service
+        .move_message_folder(&acc_id, &msg_id, MailboxFolder::Archive)
+        .await
+        .unwrap();
+    assert!(service
+        .list_folder(&acc_id, MailboxFolder::Inbox, 10, None)
+        .await
+        .unwrap()
+        .items
+        .is_empty());
+    assert_eq!(
+        service
+            .list_folder(&acc_id, MailboxFolder::Archive, 10, None)
+            .await
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+
+    service
+        .move_message_folder(&acc_id, &msg_id, MailboxFolder::Trash)
+        .await
+        .unwrap();
+    assert_eq!(
+        service
+            .list_folder(&acc_id, MailboxFolder::Trash, 10, None)
+            .await
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+
+    service
+        .move_message_folder(&acc_id, &msg_id, MailboxFolder::Inbox)
+        .await
+        .unwrap();
+    assert_eq!(
+        service
+            .list_folder(&acc_id, MailboxFolder::Inbox, 10, None)
+            .await
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+}

@@ -3,8 +3,8 @@ use crate::ports::{AccountRepository, MailProvider, MessageRepository, SyncState
 use crate::quota::RequestPriority;
 use chrono::Utc;
 use mail_domain::{
-    Account, AccountId, BodyState, MailboxFolder, Message, MessageId, MessagePage, PageCursor,
-    Provider, SearchResult, SyncOverview, SyncScope, SyncState, SyncStatusKind,
+    Account, AccountId, BodyState, MailboxFolder, Message, MessageId, MessageLabel, MessagePage,
+    PageCursor, Provider, SearchResult, SyncOverview, SyncScope, SyncState, SyncStatusKind,
 };
 use std::sync::Arc;
 use tracing::{debug, info, warn};
@@ -223,6 +223,73 @@ impl MailService {
         }
     }
 
+    pub async fn set_message_read(
+        &self,
+        account_id: &AccountId,
+        message_id: &MessageId,
+        is_read: bool,
+    ) -> AppResult<()> {
+        self.messages
+            .set_message_read(account_id, message_id, is_read, now_ms())
+            .await
+    }
+
+    pub async fn set_message_starred(
+        &self,
+        account_id: &AccountId,
+        message_id: &MessageId,
+        is_starred: bool,
+    ) -> AppResult<()> {
+        self.messages
+            .set_message_starred(account_id, message_id, is_starred, now_ms())
+            .await
+    }
+
+    pub async fn move_message_folder(
+        &self,
+        account_id: &AccountId,
+        message_id: &MessageId,
+        target: MailboxFolder,
+    ) -> AppResult<()> {
+        self.messages
+            .move_message_folder(account_id, message_id, target, now_ms())
+            .await
+    }
+
+    pub async fn list_labels(&self, account_id: &AccountId) -> AppResult<Vec<MessageLabel>> {
+        self.messages.list_labels(account_id).await
+    }
+
+    pub async fn create_label(
+        &self,
+        account_id: &AccountId,
+        name: &str,
+        color: Option<&str>,
+    ) -> AppResult<MessageLabel> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(mail_domain::DomainError::EmptyIdentifier("label_name").into());
+        }
+        let chosen_color = color
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| default_label_color(trimmed));
+        self.messages
+            .create_label(account_id, trimmed, chosen_color, now_ms())
+            .await
+    }
+
+    pub async fn set_message_labels(
+        &self,
+        account_id: &AccountId,
+        message_id: &MessageId,
+        labels: Vec<String>,
+    ) -> AppResult<Vec<String>> {
+        self.messages
+            .set_message_labels(account_id, message_id, &labels, now_ms())
+            .await
+    }
+
     pub async fn search_messages(
         &self,
         account_id: &AccountId,
@@ -298,4 +365,12 @@ impl MailService {
             status_message: None,
         })
     }
+}
+
+fn default_label_color(name: &str) -> &'static str {
+    const PALETTE: &[&str] = &["violet", "green", "amber", "blue", "rose", "slate"];
+    let hash = name
+        .bytes()
+        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+    PALETTE[hash % PALETTE.len()]
 }

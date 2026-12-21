@@ -5,8 +5,8 @@ pub mod sync;
 pub use account::{Account, AccountId, DomainError, Provider};
 pub use message::{
     AttachmentMetadata, BodyState, EmailAddress, FetchedMessage, MailboxFolder, Message,
-    MessageBody, MessageId, MessagePage, MessageSummary, PageCursor, Recipient, RecipientKind,
-    SearchResult,
+    MessageBody, MessageId, MessageLabel, MessagePage, MessageSummary, PageCursor, Recipient,
+    RecipientKind, SearchResult,
 };
 pub use sync::{SyncOverview, SyncScope, SyncState, SyncStatusKind};
 
@@ -55,6 +55,7 @@ mod tests {
             snippet: "".into(),
             internal_date_ms: 42,
             label_ids: vec!["INBOX".into(), "UNREAD".into()],
+            custom_labels: vec![],
             is_read: false,
             is_starred: false,
             has_attachments: false,

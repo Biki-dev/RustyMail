@@ -5,6 +5,7 @@ import type {
   AppBootstrap,
   MailboxFolder,
   Message,
+  MessageLabel,
   MessagePage,
   PageCursor,
   SearchResult,
@@ -32,6 +33,12 @@ export interface MailClient {
     query: string,
     limit?: number,
   ): Promise<SearchResult>;
+  setMessageRead?(accountId: string, messageId: string, isRead: boolean): Promise<void>;
+  setMessageStarred?(accountId: string, messageId: string, isStarred: boolean): Promise<void>;
+  moveMessageFolder?(accountId: string, messageId: string, target: MailboxFolder): Promise<void>;
+  listLabels?(accountId: string): Promise<MessageLabel[]>;
+  createLabel?(accountId: string, name: string, color?: string): Promise<MessageLabel>;
+  setMessageLabels?(accountId: string, messageId: string, labels: string[]): Promise<string[]>;
   getSyncStatus(accountId: string): Promise<SyncOverview>;
   triggerSync(accountId: string): Promise<SyncOverview>;
   pauseSync(accountId: string): Promise<SyncOverview>;
@@ -51,6 +58,17 @@ export const tauriMailClient: MailClient = {
     invoke<Message>('get_message', { accountId, messageId, fetchIfMissing }),
   searchMessages: (accountId, query, limit = 100) =>
     invoke<SearchResult>('search_messages', { accountId, query, limit }),
+  setMessageRead: (accountId, messageId, isRead) =>
+    invoke<void>('set_message_read', { accountId, messageId, isRead }),
+  setMessageStarred: (accountId, messageId, isStarred) =>
+    invoke<void>('set_message_starred', { accountId, messageId, isStarred }),
+  moveMessageFolder: (accountId, messageId, target) =>
+    invoke<void>('move_message_folder', { accountId, messageId, target }),
+  listLabels: (accountId) => invoke<MessageLabel[]>('list_labels', { accountId }),
+  createLabel: (accountId, name, color) =>
+    invoke<MessageLabel>('create_label', { accountId, name, color }),
+  setMessageLabels: (accountId, messageId, labels) =>
+    invoke<string[]>('set_message_labels', { accountId, messageId, labels }),
   getSyncStatus: (accountId) => invoke<SyncOverview>('get_sync_status', { accountId }),
   triggerSync: (accountId) => invoke<SyncOverview>('trigger_sync', { accountId }),
   pauseSync: (accountId) => invoke<SyncOverview>('pause_sync', { accountId }),

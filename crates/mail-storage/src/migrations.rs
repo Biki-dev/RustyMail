@@ -7,11 +7,18 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "0001_init",
-    sql: include_str!("../migrations/0001_init.sql"),
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "0001_init",
+        sql: include_str!("../migrations/0001_init.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "0002_labels_and_actions",
+        sql: include_str!("../migrations/0002_labels_and_actions.sql"),
+    },
+];
 
 pub fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {
     verify_fts5_available(conn)?;

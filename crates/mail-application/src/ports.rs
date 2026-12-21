@@ -3,7 +3,7 @@ use crate::quota::{QuotaMetricsSnapshot, RequestPriority};
 use async_trait::async_trait;
 use mail_domain::{
     Account, AccountId, FetchedMessage, MailboxFolder, Message, MessageBody, MessageId,
-    MessagePage, MessageSummary, PageCursor, SyncScope, SyncState,
+    MessageLabel, MessagePage, MessageSummary, PageCursor, SyncScope, SyncState,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +58,48 @@ pub trait MessageRepository: Send + Sync {
         message_id: &MessageId,
         now_ms: i64,
     ) -> AppResult<()>;
+
+    async fn set_message_read(
+        &self,
+        account_id: &AccountId,
+        message_id: &MessageId,
+        is_read: bool,
+        now_ms: i64,
+    ) -> AppResult<()>;
+
+    async fn set_message_starred(
+        &self,
+        account_id: &AccountId,
+        message_id: &MessageId,
+        is_starred: bool,
+        now_ms: i64,
+    ) -> AppResult<()>;
+
+    async fn move_message_folder(
+        &self,
+        account_id: &AccountId,
+        message_id: &MessageId,
+        target: MailboxFolder,
+        now_ms: i64,
+    ) -> AppResult<()>;
+
+    async fn list_labels(&self, account_id: &AccountId) -> AppResult<Vec<MessageLabel>>;
+
+    async fn create_label(
+        &self,
+        account_id: &AccountId,
+        name: &str,
+        color: &str,
+        now_ms: i64,
+    ) -> AppResult<MessageLabel>;
+
+    async fn set_message_labels(
+        &self,
+        account_id: &AccountId,
+        message_id: &MessageId,
+        labels: &[String],
+        now_ms: i64,
+    ) -> AppResult<Vec<String>>;
 
     async fn get_message(
         &self,
