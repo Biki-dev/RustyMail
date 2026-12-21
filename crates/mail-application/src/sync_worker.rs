@@ -16,6 +16,7 @@ pub const DEFAULT_BODY_HYDRATION_BATCH: usize = 2;
 pub const DEFAULT_MAX_ARCHIVE_PAGES_PER_CYCLE: usize = 1;
 pub const DEFAULT_RATE_LIMIT_BASE_SECS: u64 = 1;
 pub const DEFAULT_RATE_LIMIT_CAP_SECS: u64 = 60;
+pub const DEFAULT_INBOX_POLL_INTERVAL_SECS: u64 = 60;
 
 #[derive(Debug, Clone)]
 pub struct SyncConfig {
@@ -36,6 +37,8 @@ pub struct SyncConfig {
     pub max_archive_pages_per_cycle: Option<usize>,
     /// Delay between consecutive archive pages to keep burst pressure low.
     pub archive_page_interval: Duration,
+    /// Interval between automatic background checks for newly received mail.
+    pub inbox_poll_interval: Duration,
 }
 
 impl Default for SyncConfig {
@@ -52,6 +55,7 @@ impl Default for SyncConfig {
             rate_limit_max_backoff: Duration::from_secs(DEFAULT_RATE_LIMIT_CAP_SECS),
             max_archive_pages_per_cycle: Some(DEFAULT_MAX_ARCHIVE_PAGES_PER_CYCLE),
             archive_page_interval: Duration::from_millis(500),
+            inbox_poll_interval: Duration::from_secs(DEFAULT_INBOX_POLL_INTERVAL_SECS),
         }
     }
 }
@@ -233,6 +237,57 @@ impl SyncEngine {
         self.sync_inbox_phase(&account).await
     }
 
+    /// Checks once for newly received inbox messages without overlapping an active sync.
+    pub async fn poll_new_mail_once(&self, account_id: &AccountId) -> AppResult<usize> {
+        if self.paused.load(Ordering::Relaxed) {
+            return Ok(0);
+        }
+        if self
+            .running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Ok(0);
+        }
+
+        let res = async {
+            let account = self.service.get_account(account_id).await?;
+            self.sync_inbox_phase_with_priority(&account, RequestPriority::Background)
+                .await
+        }
+        .await;
+
+        self.running.store(false, Ordering::SeqCst);
+        self.emit_progress(account_id).await;
+        res
+    }
+
+    /// Spawns a background loop that periodically polls for newly received mail across accounts.
+    pub fn start_auto_poll(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let engine = self.clone();
+        let interval = engine.config.inbox_poll_interval.max(Duration::from_secs(10));
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Skip immediate first tick since startup already runs initial sync.
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                if engine.paused.load(Ordering::Relaxed) || !engine.service.is_provider_configured()
+                {
+                    continue;
+                }
+                if let Ok(accounts) = engine.service.list_accounts().await {
+                    for account in accounts {
+                        if let Err(err) = engine.poll_new_mail_once(&account.id).await {
+                            debug!(account_id = %account.id, error = %err, "Auto-poll for new mail failed");
+                        }
+                    }
+                }
+            }
+        })
+    }
+
     /// Runs one step of archive enumeration using the saved pagination checkpoint.
     pub async fn sync_archive_page(&self, account_id: &AccountId) -> AppResult<Option<String>> {
         let account = self.service.get_account(account_id).await?;
@@ -315,6 +370,15 @@ impl SyncEngine {
     }
 
     async fn sync_inbox_phase(&self, account: &Account) -> AppResult<usize> {
+        self.sync_inbox_phase_with_priority(account, RequestPriority::Interactive)
+            .await
+    }
+
+    async fn sync_inbox_phase_with_priority(
+        &self,
+        account: &Account,
+        priority: RequestPriority,
+    ) -> AppResult<usize> {
         let ts = now_ms();
         let mut state = self
             .service
@@ -342,7 +406,7 @@ impl SyncEngine {
                             false,
                             None,
                             batch,
-                            RequestPriority::Interactive,
+                            priority,
                         )
                         .await
                 }
@@ -369,13 +433,8 @@ impl SyncEngine {
             .retry_with_backoff(&account.id, SyncScope::Inbox, || {
                 let ids = &id_page.provider_message_ids;
                 async move {
-                    self.fetch_and_persist_metadata(
-                        account,
-                        ids,
-                        true,
-                        RequestPriority::Interactive,
-                    )
-                    .await
+                    self.fetch_and_persist_metadata(account, ids, true, priority)
+                        .await
                 }
             })
             .await

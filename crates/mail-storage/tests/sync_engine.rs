@@ -252,6 +252,7 @@ async fn sync_processes_pages_retries_failures_and_resumes_after_restart() {
                 rate_limit_max_backoff: Duration::from_millis(50),
                 max_archive_pages_per_cycle: Some(1),
                 archive_page_interval: Duration::from_millis(0),
+                ..Default::default()
             },
         );
 
@@ -529,4 +530,58 @@ async fn checkpoint_is_preserved_when_quota_error_exhausts_retries() {
         .unwrap();
     assert_eq!(state.status, SyncStatusKind::RateLimited);
     assert_eq!(state.page_token.as_deref(), Some("tok-keep"));
+}
+
+#[tokio::test]
+async fn auto_poll_fetches_newly_arrived_mail_without_refetching_cached() {
+    let db = SqliteDatabase::open_in_memory().unwrap();
+    let acc_id = AccountId::new("acc-poll").unwrap();
+    let provider = Arc::new(MockProvider::default());
+    provider.seed_msg("m1", "Initial Email", 1000, &["INBOX", "UNREAD"]);
+    *provider.inbox_pages.lock().unwrap() = vec![vec!["m1".into()]];
+
+    let (service, _sync_states) = build_service(db, provider.clone());
+    service
+        .accounts
+        .upsert(&Account::new(acc_id.clone(), "me@example.com", Provider::Gmail, 1).unwrap())
+        .await
+        .unwrap();
+
+    let engine = SyncEngine::new(
+        service.clone(),
+        SyncConfig {
+            base_backoff: Duration::from_millis(5),
+            ..Default::default()
+        },
+    );
+
+    let initial = engine.poll_new_mail_once(&acc_id).await.unwrap();
+    assert_eq!(initial, 1);
+    assert_eq!(provider.fetch_calls.load(Ordering::SeqCst), 1);
+
+    // Simulate a new email arriving in Gmail INBOX.
+    provider.seed_msg("m2", "Freshly Received", 2000, &["INBOX", "UNREAD"]);
+    *provider.inbox_pages.lock().unwrap() = vec![vec!["m2".into(), "m1".into()]];
+
+    let mut rx = engine.subscribe();
+    let new_count = engine.poll_new_mail_once(&acc_id).await.unwrap();
+    assert_eq!(new_count, 1);
+    // Only m2 was fetched; m1 was skipped because it is already cached!
+    assert_eq!(provider.fetch_calls.load(Ordering::SeqCst), 2);
+
+    let mut saw_messages_updated = false;
+    while let Ok(ev) = rx.try_recv() {
+        if let mail_application::SyncEvent::MessagesUpdated { count, .. } = ev {
+            assert_eq!(count, 1);
+            saw_messages_updated = true;
+        }
+    }
+    assert!(saw_messages_updated);
+
+    let inbox = service
+        .list_folder(&acc_id, MailboxFolder::Inbox, 10, None)
+        .await
+        .unwrap();
+    assert_eq!(inbox.items.len(), 2);
+    assert_eq!(inbox.items[0].subject, "Freshly Received");
 }
