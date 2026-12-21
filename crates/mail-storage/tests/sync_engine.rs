@@ -530,3 +530,45 @@ async fn checkpoint_is_preserved_when_quota_error_exhausts_retries() {
     assert_eq!(state.status, SyncStatusKind::RateLimited);
     assert_eq!(state.page_token.as_deref(), Some("tok-keep"));
 }
+
+#[tokio::test]
+async fn opening_unread_message_marks_it_read_in_local_db() {
+    let db = SqliteDatabase::open_in_memory().unwrap();
+    let acc_id = AccountId::new("acc-read").unwrap();
+    let provider = Arc::new(MockProvider::default());
+    provider.seed_msg("u1", "Unread Email", 5000, &["INBOX", "UNREAD"]);
+    *provider.inbox_pages.lock().unwrap() = vec![vec!["u1".into()]];
+
+    let (service, _sync_states) = build_service(db, provider);
+    service
+        .accounts
+        .upsert(&Account::new(acc_id.clone(), "me@example.com", Provider::Gmail, 1).unwrap())
+        .await
+        .unwrap();
+
+    let engine = SyncEngine::new(
+        service.clone(),
+        SyncConfig {
+            base_backoff: Duration::from_millis(5),
+            ..Default::default()
+        },
+    );
+    engine.sync_inbox_only(&acc_id).await.unwrap();
+
+    let before = service
+        .list_folder(&acc_id, MailboxFolder::Inbox, 10, None)
+        .await
+        .unwrap();
+    assert_eq!(before.items.len(), 1);
+    assert!(!before.items[0].is_read);
+
+    let msg_id = before.items[0].id.clone();
+    let opened = service.get_message(&acc_id, &msg_id, true).await.unwrap();
+    assert!(opened.summary.is_read);
+
+    let after = service
+        .list_folder(&acc_id, MailboxFolder::Inbox, 10, None)
+        .await
+        .unwrap();
+    assert!(after.items[0].is_read);
+}

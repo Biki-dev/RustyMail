@@ -126,6 +126,28 @@ impl MessageRepository for SqliteMessageRepository {
             .map_err(Into::into)
     }
 
+    async fn mark_as_read(
+        &self,
+        account_id: &AccountId,
+        message_id: &MessageId,
+        now_ms: i64,
+    ) -> AppResult<()> {
+        let acc_id = account_id.as_str().to_string();
+        let msg_id = message_id.as_str().to_string();
+        self.db
+            .run(move |conn| {
+                conn.execute(
+                    "UPDATE messages
+                     SET is_read = 1, updated_at_ms = ?3
+                     WHERE account_id = ?1 AND id = ?2 AND is_read = 0",
+                    params![acc_id, msg_id, now_ms],
+                )?;
+                Ok(())
+            })
+            .await
+            .map_err(Into::into)
+    }
+
     async fn get_message(
         &self,
         account_id: &AccountId,

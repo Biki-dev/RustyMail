@@ -52,6 +52,13 @@ pub trait MessageRepository: Send + Sync {
 
     async fn mark_body_failed(&self, message_id: &MessageId) -> AppResult<()>;
 
+    async fn mark_as_read(
+        &self,
+        account_id: &AccountId,
+        message_id: &MessageId,
+        now_ms: i64,
+    ) -> AppResult<()>;
+
     async fn get_message(
         &self,
         account_id: &AccountId,
