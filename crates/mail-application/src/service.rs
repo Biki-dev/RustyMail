@@ -130,6 +130,16 @@ impl MailService {
             .await
     }
 
+    async fn ensure_marked_read(&self, account_id: &AccountId, mut message: Message) -> AppResult<Message> {
+        if !message.summary.is_read {
+            self.messages
+                .mark_as_read(account_id, &message.summary.id, now_ms())
+                .await?;
+            message.summary.is_read = true;
+        }
+        Ok(message)
+    }
+
     /// Loads a message from SQLite immediately. If the body is missing and `fetch_if_missing`
     /// is true, retrieves the full message from the provider and persists it locally.
     pub async fn get_message(
@@ -148,17 +158,15 @@ impl MailService {
             || message.summary.body_state == BodyState::Available
             || !fetch_if_missing
         {
-            if let Ok(account) = self.accounts.get_by_id(account_id).await.map(|o| o) {
-                if let Some(acc) = account {
-                    self.provider.record_cache_hit(&acc.email).await;
-                }
+            if let Ok(Some(acc)) = self.accounts.get_by_id(account_id).await {
+                self.provider.record_cache_hit(&acc.email).await;
             }
-            return Ok(message);
+            return self.ensure_marked_read(account_id, message).await;
         }
 
         let account = self.get_account(account_id).await?;
         if !self.provider.is_configured() {
-            return Ok(message);
+            return self.ensure_marked_read(account_id, message).await;
         }
 
         debug!(message_id = %message_id, "Lazily hydrating message body (interactive priority)");
@@ -191,17 +199,21 @@ impl MailService {
                     .get_message_summary(account_id, &updated_summary.id)
                     .await?
                     .unwrap_or(updated_summary);
-                Ok(Message {
-                    summary: final_summary,
-                    body: Some(body),
-                })
+                self.ensure_marked_read(
+                    account_id,
+                    Message {
+                        summary: final_summary,
+                        body: Some(body),
+                    },
+                )
+                .await
             }
             Err(err) if err.is_offline_or_transient() => {
                 warn!(message_id = %message_id, error = %err, "Offline, rate-limited, or transient error fetching body");
                 if err.is_rate_limited() {
                     return Err(err);
                 }
-                Ok(message)
+                self.ensure_marked_read(account_id, message).await
             }
             Err(err) => {
                 warn!(message_id = %message_id, error = %err, "Failed to fetch message body");

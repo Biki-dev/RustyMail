@@ -112,7 +112,13 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
 
   const openMessage = useCallback(
     async (accId: string, summary: MessageSummary) => {
-      setSelectedSummary(summary);
+      const readSummary = summary.is_read ? summary : { ...summary, is_read: true };
+      setSelectedSummary(readSummary);
+      if (!summary.is_read) {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === summary.id ? { ...m, is_read: true } : m)),
+        );
+      }
       setBodyError(null);
       activeMessageRequestRef.current = summary.id;
 

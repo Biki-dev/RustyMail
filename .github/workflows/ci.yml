@@ -1,0 +1,172 @@
+name: CI & PR Automation
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-tests:
+    name: Rust Workspace Tests & Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Tauri Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            pkg-config
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+  frontend-tests:
+    name: Desktop Frontend Typecheck, Tests & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run Vitest unit tests
+        run: npm test
+
+      - name: Build production bundle
+        run: npm run build
+
+  pr-auto-label:
+    name: Auto-label PR (Size, Area & Type)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Apply area labels
+        uses: actions/labeler@v5
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          configuration-path: .github/labeler.yml
+          sync-labels: true
+
+      - name: Apply size and type labels
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const pull_number = pr.number;
+
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner,
+              repo,
+              pull_number,
+              per_page: 100,
+            });
+
+            const totalChanges = files.reduce(
+              (sum, f) => sum + (f.additions || 0) + (f.deletions || 0),
+              0
+            );
+
+            let sizeLabel = 'size/XL';
+            if (totalChanges < 10) sizeLabel = 'size/XS';
+            else if (totalChanges < 50) sizeLabel = 'size/S';
+            else if (totalChanges < 250) sizeLabel = 'size/M';
+            else if (totalChanges < 1000) sizeLabel = 'size/L';
+
+            const sizeColors = {
+              'size/XS': '3cbf00',
+              'size/S': '5d9801',
+              'size/M': 'd4c5f9',
+              'size/L': 'fbca04',
+              'size/XL': 'd93f0b',
+            };
+
+            const title = (pr.title || '').toLowerCase();
+            const branch = (pr.head.ref || '').toLowerCase();
+            let typeLabel = null;
+            if (title.startsWith('feat') || branch.startsWith('feat/')) typeLabel = 'type/feature';
+            else if (title.startsWith('fix') || branch.startsWith('fix/')) typeLabel = 'type/fix';
+            else if (title.startsWith('ci') || branch.startsWith('ci/')) typeLabel = 'type/ci';
+            else if (title.startsWith('docs') || branch.startsWith('docs/')) typeLabel = 'type/docs';
+            else if (title.startsWith('refactor') || branch.startsWith('refactor/')) typeLabel = 'type/refactor';
+            else if (title.startsWith('test') || branch.startsWith('test/')) typeLabel = 'type/test';
+
+            const ensureLabel = async (name, color) => {
+              try {
+                await github.rest.issues.getLabel({ owner, repo, name });
+              } catch {
+                await github.rest.issues.createLabel({ owner, repo, name, color });
+              }
+            };
+
+            await ensureLabel(sizeLabel, sizeColors[sizeLabel]);
+            if (typeLabel) {
+              await ensureLabel(typeLabel, '1d76db');
+            }
+
+            const existingLabels = (pr.labels || []).map((l) => l.name);
+            for (const label of existingLabels) {
+              if (label.startsWith('size/') && label !== sizeLabel) {
+                await github.rest.issues.removeLabel({ owner, repo, issue_number: pull_number, name: label });
+              }
+            }
+
+            const toAdd = [sizeLabel];
+            if (typeLabel) toAdd.push(typeLabel);
+            await github.rest.issues.addLabels({
+              owner,
+              repo,
+              issue_number: pull_number,
+              labels: toAdd,
+            });
