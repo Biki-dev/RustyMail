@@ -236,7 +236,6 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
           const primary = boot.accounts[0];
           setAccount(primary);
           await Promise.all([
-            loadFolder(primary.id, 'inbox'),
             loadSyncStatus(primary.id),
             loadLabels(primary.id),
           ]);
@@ -551,7 +550,6 @@ export const App: React.FC<AppProps> = ({ client = tauriMailClient }) => {
       setAccount(connected);
       setActiveFolder('inbox');
       await Promise.all([
-        loadFolder(connected.id, 'inbox'),
         loadSyncStatus(connected.id),
         loadLabels(connected.id),
       ]);

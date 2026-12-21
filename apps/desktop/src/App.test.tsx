@@ -244,7 +244,7 @@ describe('RustyMail App', () => {
 
     render(<App client={client} />);
     expect(await screen.findByText(/Offline — showing locally cached messages/i)).toBeInTheDocument();
-    expect(screen.getByText('SQLite read failed')).toBeInTheDocument();
+    expect(await screen.findByText('SQLite read failed')).toBeInTheDocument();
     expect(screen.getByTestId('sync-status-pill')).toHaveTextContent('Offline');
   });
 
@@ -344,7 +344,7 @@ describe('RustyMail App', () => {
     // Collapse reading pane: shows individual chip
     fireEvent.click(screen.getAllByRole('button', { name: 'Collapse reading pane' })[0]);
     expect(screen.queryByText('+1')).not.toBeInTheDocument();
-    expect(screen.getByText('Work')).toBeInTheDocument();
+    expect(await screen.findByText('Work')).toBeInTheDocument();
 
     // Open label editor & create a new label
     fireEvent.click(screen.getByText('Work'));
