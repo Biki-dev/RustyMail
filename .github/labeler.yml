@@ -1,0 +1,35 @@
+area/desktop:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'apps/desktop/**'
+
+area/application:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'crates/mail-application/**'
+
+area/domain:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'crates/mail-domain/**'
+
+area/gmail:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'crates/mail-google/**'
+
+area/storage:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'crates/mail-storage/**'
+
+area/ci:
+  - changed-files:
+      - any-glob-to-any-file:
+          - '.github/**'
+
+area/docs:
+  - changed-files:
+      - any-glob-to-any-file:
+          - '*.md'
+          - 'docs/**'
