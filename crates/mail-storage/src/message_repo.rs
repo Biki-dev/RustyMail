@@ -329,6 +329,51 @@ impl MessageRepository for SqliteMessageRepository {
             .map_err(Into::into)
     }
 
+    async fn delete_label(
+        &self,
+        account_id: &AccountId,
+        name: &str,
+        now_ms: i64,
+    ) -> AppResult<()> {
+        let acc_id = account_id.as_str().to_string();
+        let target_name = name.trim().to_string();
+        self.db
+            .run(move |conn| {
+                let tx = conn.transaction()?;
+                tx.execute(
+                    "DELETE FROM labels WHERE account_id = ?1 AND LOWER(name) = LOWER(?2)",
+                    params![acc_id, target_name],
+                )?;
+
+                let mut stmt = tx.prepare(
+                    "SELECT id, custom_labels_json FROM messages WHERE account_id = ?1 AND custom_labels_json != '[]'",
+                )?;
+                let rows: Vec<(String, String)> = stmt
+                    .query_map(params![acc_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                drop(stmt);
+
+                for (msg_id, raw_json) in rows {
+                    let mut labels: Vec<String> = serde_json::from_str(&raw_json).unwrap_or_default();
+                    let orig_len = labels.len();
+                    labels.retain(|l| !l.eq_ignore_ascii_case(&target_name));
+                    if labels.len() != orig_len {
+                        let updated_json =
+                            serde_json::to_string(&labels).unwrap_or_else(|_| "[]".into());
+                        tx.execute(
+                            "UPDATE messages SET custom_labels_json = ?3, updated_at_ms = ?4 WHERE account_id = ?1 AND id = ?2",
+                            params![acc_id, msg_id, updated_json, now_ms],
+                        )?;
+                    }
+                }
+
+                tx.commit()?;
+                Ok(())
+            })
+            .await
+            .map_err(Into::into)
+    }
+
     async fn set_message_labels(
         &self,
         account_id: &AccountId,

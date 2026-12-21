@@ -7,6 +7,7 @@ interface LabelEditorPopoverProps {
   selectedLabels: string[];
   onToggleLabel: (label: string) => void;
   onCreateLabel: (name: string) => void;
+  onDeleteLabel: (label: string) => void;
   onClose: () => void;
 }
 
@@ -15,6 +16,7 @@ export const LabelEditorPopover: React.FC<LabelEditorPopoverProps> = ({
   selectedLabels,
   onToggleLabel,
   onCreateLabel,
+  onDeleteLabel,
   onClose,
 }) => {
   const [query, setQuery] = useState('');
@@ -87,24 +89,37 @@ export const LabelEditorPopover: React.FC<LabelEditorPopoverProps> = ({
           );
           const palette = getLabelPalette(label);
           return (
-            <button
-              key={label}
-              type="button"
-              className="popover-option"
-              role="checkbox"
-              aria-checked={checked}
-              onClick={() => onToggleLabel(label)}
-            >
-              <span
-                className="label-chip"
-                style={{ backgroundColor: palette.bg, color: palette.fg }}
+            <div key={label} className="popover-option-row">
+              <button
+                type="button"
+                className="label-delete-btn"
+                aria-label={`Delete label ${label}`}
+                title={`Delete "${label}" permanently`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDeleteLabel(label);
+                }}
               >
-                {label}
-              </span>
-              <span className={`checkbox-box ${checked ? 'checked' : ''}`}>
-                {checked && <CheckIcon size={11} />}
-              </span>
-            </button>
+                <XIcon size={12} />
+              </button>
+              <button
+                type="button"
+                className="popover-option"
+                role="checkbox"
+                aria-checked={checked}
+                onClick={() => onToggleLabel(label)}
+              >
+                <span
+                  className="label-chip"
+                  style={{ backgroundColor: palette.bg, color: palette.fg }}
+                >
+                  {label}
+                </span>
+                <span className={`checkbox-box ${checked ? 'checked' : ''}`}>
+                  {checked && <CheckIcon size={11} />}
+                </span>
+              </button>
+            </div>
           );
         })}
 

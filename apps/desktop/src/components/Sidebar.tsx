@@ -7,7 +7,6 @@ import {
   InboxIcon,
   MailLogo,
   MoonIcon,
-  SearchIcon,
   SendIcon,
   StarIcon,
   SunIcon,
@@ -22,7 +21,6 @@ interface SidebarProps {
   syncOverview: SyncOverview | null;
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
-  onOpenSearch: () => void;
   onPauseSync: () => void;
   onResumeSync: () => void;
   onDisconnect: () => void;
@@ -66,7 +64,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   syncOverview,
   theme,
   onToggleTheme,
-  onOpenSearch,
   onPauseSync,
   onResumeSync,
   onDisconnect,
@@ -147,18 +144,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="brand" title={account.email}>
           <MailLogo size={20} />
         </div>
-        <button
-          type="button"
-          className="toolbar-icon-btn"
-          aria-label="Focus search"
-          title="Search (/)"
-          onClick={() => {
-            onOpenSearch();
-            onCloseMobile?.();
-          }}
-        >
-          <SearchIcon size={15} />
-        </button>
       </div>
 
       <nav className="nav-groups">

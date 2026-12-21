@@ -93,6 +93,13 @@ pub trait MessageRepository: Send + Sync {
         now_ms: i64,
     ) -> AppResult<MessageLabel>;
 
+    async fn delete_label(
+        &self,
+        account_id: &AccountId,
+        name: &str,
+        now_ms: i64,
+    ) -> AppResult<()>;
+
     async fn set_message_labels(
         &self,
         account_id: &AccountId,

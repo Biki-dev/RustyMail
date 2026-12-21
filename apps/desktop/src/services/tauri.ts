@@ -38,6 +38,7 @@ export interface MailClient {
   moveMessageFolder?(accountId: string, messageId: string, target: MailboxFolder): Promise<void>;
   listLabels?(accountId: string): Promise<MessageLabel[]>;
   createLabel?(accountId: string, name: string, color?: string): Promise<MessageLabel>;
+  deleteLabel?(accountId: string, name: string): Promise<void>;
   setMessageLabels?(accountId: string, messageId: string, labels: string[]): Promise<string[]>;
   getSyncStatus(accountId: string): Promise<SyncOverview>;
   triggerSync(accountId: string): Promise<SyncOverview>;
@@ -67,6 +68,7 @@ export const tauriMailClient: MailClient = {
   listLabels: (accountId) => invoke<MessageLabel[]>('list_labels', { accountId }),
   createLabel: (accountId, name, color) =>
     invoke<MessageLabel>('create_label', { accountId, name, color }),
+  deleteLabel: (accountId, name) => invoke<void>('delete_label', { accountId, name }),
   setMessageLabels: (accountId, messageId, labels) =>
     invoke<string[]>('set_message_labels', { accountId, messageId, labels }),
   getSyncStatus: (accountId) => invoke<SyncOverview>('get_sync_status', { accountId }),

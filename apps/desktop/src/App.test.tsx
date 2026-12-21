@@ -299,6 +299,7 @@ describe('RustyMail App', () => {
       name: 'Urgent',
       color: 'rose',
     });
+    const deleteLabel = vi.fn().mockResolvedValue(undefined);
     const setMessageStarred = vi.fn().mockResolvedValue(undefined);
     const setMessageRead = vi.fn().mockResolvedValue(undefined);
     const moveMessageFolder = vi.fn().mockResolvedValue(undefined);
@@ -328,6 +329,7 @@ describe('RustyMail App', () => {
       listLabels: vi.fn().mockResolvedValue([]),
       setMessageLabels,
       createLabel,
+      deleteLabel,
       setMessageStarred,
       setMessageRead,
       moveMessageFolder,
@@ -355,8 +357,19 @@ describe('RustyMail App', () => {
       expect(setMessageLabels).toHaveBeenCalledWith('acc-1', 'msg-1', ['Work', 'Urgent']);
     });
 
+    // Delete 'Urgent' label permanently via its left cross icon
+    fireEvent.click(screen.getByRole('button', { name: 'Delete label Urgent' }));
+    await waitFor(() => {
+      expect(deleteLabel).toHaveBeenCalledWith('acc-1', 'Urgent');
+    });
+    expect(screen.queryByRole('button', { name: 'Delete label Urgent' })).not.toBeInTheDocument();
+
+    // Verify sidebar search button was permanently removed and resizer separator exists
+    expect(screen.queryByRole('button', { name: 'Focus search' })).not.toBeInTheDocument();
+
     // Re-expand reading pane, open message, and test Unstar / Mark unread / Archive
     fireEvent.click(screen.getByRole('button', { name: 'Expand reading pane' }));
+    expect(screen.getByRole('separator', { name: 'Resize message list' })).toBeInTheDocument();
     fireEvent.click(screen.getByText('Welcome to RustyMail'));
 
     const starBtn = await screen.findByRole('button', { name: 'Unstar message' });

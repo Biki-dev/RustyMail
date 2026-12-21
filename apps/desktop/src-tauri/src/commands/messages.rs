@@ -143,3 +143,17 @@ pub async fn set_message_labels(
         .await
         .map_err(|e| e.to_string())
 }
+
+#[tauri::command]
+pub async fn delete_label(
+    state: State<'_, AppState>,
+    account_id: String,
+    name: String,
+) -> Result<(), String> {
+    let acc_id = AccountId::new(account_id).map_err(|e| e.to_string())?;
+    state
+        .service
+        .delete_label(&acc_id, &name)
+        .await
+        .map_err(|e| e.to_string())
+}

@@ -64,6 +64,7 @@ pub fn run() {
             commands::messages::move_message_folder,
             commands::messages::list_labels,
             commands::messages::create_label,
+            commands::messages::delete_label,
             commands::messages::set_message_labels,
             commands::sync::get_sync_status,
             commands::sync::trigger_sync,
