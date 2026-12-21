@@ -38,14 +38,15 @@ pub fn run() {
             // Auto-resume background sync for existing accounts on startup (non-blocking).
             let startup_state = app.state::<AppState>().inner().clone();
             tauri::async_runtime::spawn(async move {
-                if !startup_state.service.is_provider_configured() {
-                    return;
-                }
-                if let Ok(accounts) = startup_state.service.list_accounts().await {
-                    for account in accounts {
-                        let _ = startup_state.sync_engine.sync_account(&account.id).await;
+                if startup_state.service.is_provider_configured() {
+                    if let Ok(accounts) = startup_state.service.list_accounts().await {
+                        for account in accounts {
+                            let _ = startup_state.sync_engine.sync_account(&account.id).await;
+                        }
                     }
                 }
+                // Keep polling periodically for newly received mail across connected accounts.
+                startup_state.sync_engine.start_auto_poll();
             });
 
             Ok(())
