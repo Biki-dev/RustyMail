@@ -38,6 +38,13 @@ export type MailboxFolder =
   | 'spam'
   | 'trash';
 
+export interface MessageLabel {
+  id: string;
+  account_id: string;
+  name: string;
+  color: string;
+}
+
 export interface MessageSummary {
   id: string;
   account_id: string;
@@ -49,6 +56,7 @@ export interface MessageSummary {
   snippet: string;
   internal_date_ms: number;
   label_ids: string[];
+  custom_labels?: string[];
   is_read: boolean;
   is_starred: boolean;
   has_attachments: boolean;

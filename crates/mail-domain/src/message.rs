@@ -160,6 +160,14 @@ impl MailboxFolder {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageLabel {
+    pub id: String,
+    pub account_id: AccountId,
+    pub name: String,
+    pub color: String,
+}
+
 /// Lightweight message representation for lists (no body content loaded).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageSummary {
@@ -173,6 +181,8 @@ pub struct MessageSummary {
     pub snippet: String,
     pub internal_date_ms: i64,
     pub label_ids: Vec<String>,
+    #[serde(default)]
+    pub custom_labels: Vec<String>,
     pub is_read: bool,
     pub is_starred: bool,
     pub has_attachments: bool,
